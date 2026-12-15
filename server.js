@@ -262,17 +262,21 @@ async function ensureSuperAdminAccount() {
 
   if (usePg) {
     try {
-      await pool.query(
-        `INSERT INTO profiles (id, full_name, email, password_hash, role, department, avatar_initials, created_at)
-         VALUES ($1, $2, $3, $4, 'super_admin', 'Executive', 'SA', NOW())
-         ON CONFLICT (id) DO UPDATE SET 
-           email = EXCLUDED.email, 
-           full_name = EXCLUDED.full_name, 
-           password_hash = EXCLUDED.password_hash, 
-           avatar_initials = EXCLUDED.avatar_initials`,
-        ['u-superadmin-default', HARDCODED_SUPERADMIN_NAME, emailClean, hash]
+      const existing = await pool.query(
+        'SELECT id FROM profiles WHERE id = $1 OR LOWER(email) = $2 LIMIT 1',
+        ['u-superadmin-default', emailClean]
       );
-      console.log(`✅ Default SuperAdmin account (${HARDCODED_SUPERADMIN_EMAIL}) verified & updated in PostgreSQL database.`);
+      if (existing.rows.length === 0) {
+        await pool.query(
+          `INSERT INTO profiles (id, full_name, email, password_hash, role, department, avatar_initials, created_at)
+           VALUES ($1, $2, $3, $4, 'super_admin', 'Executive', 'SA', NOW())
+           ON CONFLICT (id) DO NOTHING`,
+          ['u-superadmin-default', HARDCODED_SUPERADMIN_NAME, emailClean, hash]
+        );
+        console.log(`✅ Default SuperAdmin account (${HARDCODED_SUPERADMIN_EMAIL}) created in PostgreSQL database.`);
+      } else {
+        console.log(`ℹ️ SuperAdmin account (${HARDCODED_SUPERADMIN_EMAIL}) already exists in PostgreSQL database. Existing credentials preserved.`);
+      }
     } catch (err) {
       console.error('Error verifying SuperAdmin account in PostgreSQL:', err.message);
     }
@@ -582,6 +586,58 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
   }
   if (!user) return res.status(404).json({ error: 'User profile not found.' });
   res.json(user);
+});
+
+// 2B. UPDATE CURRENT USER PASSWORD (BCRYPT HASHED IN POSTGRESQL / MEMORY)
+app.put('/api/auth/password', authenticateToken, async (req, res) => {
+  const newPassword = req.body.new_password || req.body.password;
+  const currentPassword = req.body.current_password;
+
+  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+  }
+
+  try {
+    if (usePg) {
+      const existing = await pool.query('SELECT id, password_hash FROM profiles WHERE id = $1', [req.user.id]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: 'User account not found.' });
+      }
+
+      if (currentPassword !== undefined) {
+        const matches = await bcrypt.compare(currentPassword, existing.rows[0].password_hash);
+        if (!matches) {
+          return res.status(401).json({ error: 'Current password is incorrect.' });
+        }
+      }
+
+      const hashedPassword = await bcrypt.hash(newPassword, 10);
+      await pool.query(
+        'UPDATE profiles SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+        [hashedPassword, req.user.id]
+      );
+    } else {
+      const target = memProfiles.find(p => p.id === req.user.id);
+      if (!target) {
+        return res.status(404).json({ error: 'User account not found.' });
+      }
+
+      if (currentPassword !== undefined) {
+        const matches = await bcrypt.compare(currentPassword, target.password_hash);
+        if (!matches) {
+          return res.status(401).json({ error: 'Current password is incorrect.' });
+        }
+      }
+
+      target.password_hash = await bcrypt.hash(newPassword, 10);
+      target.updated_at = new Date().toISOString();
+    }
+
+    res.json({ message: 'Password updated successfully.' });
+  } catch (err) {
+    console.error('Password update error:', err);
+    res.status(500).json({ error: 'Failed to update password in database.' });
+  }
 });
 
 // 3. SUPER ADMIN / ADMIN USER PROVISIONING (Create User Account)

@@ -45,7 +45,7 @@ async function pageProfile() {
           </div>
           <div class="form-group mb16"><label class="form-label">New Password</label><input class="form-input" id="pw_new" type="password" placeholder="Min. 6 characters"></div>
           <div class="form-group mb16"><label class="form-label">Confirm Password</label><input class="form-input" id="pw_confirm" type="password" placeholder="Repeat password"></div>
-          <button class="btn btn-primary" style="width:auto" onclick="changePassword()">Update Password</button>
+          <button class="btn btn-primary" id="pwUpdateBtn" style="width:auto" onclick="changePassword()">Update Password</button>
         </div>
       </div>
     </div>
@@ -80,12 +80,23 @@ async function changePassword() {
   if (!pw || pw.length < 6) return toast('Password must be 6+ characters', 'warn');
   if (pw !== pw2) return toast('Passwords do not match', 'warn');
   if (isDemo) {
+    document.getElementById('pw_new').value = '';
+    document.getElementById('pw_confirm').value = '';
     toast('✅ Password updated in Demo mode', 'success');
     return;
   }
-  toast('✅ Password update request processed', 'success');
-  document.getElementById('pw_new').value = '';
-  document.getElementById('pw_confirm').value = '';
+
+  setBtnLoad('pwUpdateBtn', true);
+  try {
+    await API.updatePassword(pw);
+    document.getElementById('pw_new').value = '';
+    document.getElementById('pw_confirm').value = '';
+    toast('✅ Password updated and saved to PostgreSQL!', 'success');
+  } catch (err) {
+    toast('Error updating password: ' + err.message, 'err');
+  } finally {
+    setBtnLoad('pwUpdateBtn', false);
+  }
 }
 
 function escapeHtml(str) {

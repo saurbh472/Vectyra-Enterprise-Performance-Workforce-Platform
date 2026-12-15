@@ -81,6 +81,13 @@ const API = {
     return await this.request('/api/auth/me');
   },
 
+  async updatePassword(newPassword) {
+    return await this.request('/api/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ new_password: newPassword })
+    });
+  },
+
   logout() {
     this.setToken(null);
   },
