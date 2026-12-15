@@ -379,6 +379,9 @@ async function createPgTables() {
         quarter VARCHAR(50) NOT NULL,
         year INTEGER NOT NULL,
         status VARCHAR(30) DEFAULT 'submitted',
+        is_locked BOOLEAN DEFAULT TRUE,
+        unlocked_by VARCHAR(50),
+        unlocked_at TIMESTAMP WITH TIME ZONE,
         self_review_data JSONB NOT NULL,
         kpi_data JSONB NOT NULL,
         skill_matrix_data JSONB NOT NULL,
@@ -433,6 +436,14 @@ async function createPgTables() {
     // Add scope column if not present in existing PG table
     try {
       await pool.query('ALTER TABLE skill_templates ADD COLUMN IF NOT EXISTS scope VARCHAR(150) DEFAULT \'General\'');
+    } catch(e) {}
+
+    // Add lock control columns to quarterly_reviews if not present in existing PG table
+    try {
+      await pool.query('ALTER TABLE quarterly_reviews ADD COLUMN IF NOT EXISTS is_locked BOOLEAN DEFAULT TRUE');
+      await pool.query('ALTER TABLE quarterly_reviews ADD COLUMN IF NOT EXISTS unlocked_by VARCHAR(50)');
+      await pool.query('ALTER TABLE quarterly_reviews ADD COLUMN IF NOT EXISTS unlocked_at TIMESTAMP WITH TIME ZONE');
+      await pool.query("UPDATE quarterly_reviews SET is_locked = FALSE WHERE status = 'draft' AND is_locked IS TRUE");
     } catch(e) {}
 
     // Seed roadmaps & tasks if empty in PG
@@ -1064,6 +1075,19 @@ app.delete('/api/skill-templates/:id', authenticateToken, requireRoles('super_ad
 });
 
 // 12. QUARTERLY REVIEWS
+function getQuarterCode(quarterStr) {
+  const m = String(quarterStr || '').trim().match(/^Q[1-4]/i);
+  return m ? m[0].toUpperCase() : String(quarterStr || '').trim().toUpperCase();
+}
+
+function normalizeReviewLock(r) {
+  if (!r) return r;
+  const locked = (r.is_locked !== undefined && r.is_locked !== null)
+    ? Boolean(r.is_locked)
+    : (r.status !== 'draft' && r.status !== 'unlocked');
+  return { ...r, is_locked: locked };
+}
+
 app.get('/api/quarterly-reviews', authenticateToken, async (req, res) => {
   const { employee_id, quarter, year, team_id } = req.query;
   const user = req.user;
@@ -1071,9 +1095,9 @@ app.get('/api/quarterly-reviews', authenticateToken, async (req, res) => {
   let list = [];
   if (usePg) {
     const q = await pool.query('SELECT * FROM quarterly_reviews ORDER BY year DESC, created_at DESC');
-    list = q.rows;
+    list = q.rows.map(normalizeReviewLock);
   } else {
-    list = memQuarterlyReviews;
+    list = memQuarterlyReviews.map(normalizeReviewLock);
   }
 
   // Filter based on query parameters & permissions
@@ -1082,12 +1106,15 @@ app.get('/api/quarterly-reviews', authenticateToken, async (req, res) => {
   if (['employee'].includes(user.role)) {
     filtered = filtered.filter(r => r.employee_id === user.id);
   } else if (user.role === 'manager') {
-    // Managers see reviews of their team or submitted to them
-    filtered = filtered.filter(r => r.employee_id === user.id || r.manager_id === user.id || (team_id && r.team_id === team_id) || r.status === 'submitted');
+    // Managers see their own reviews plus submitted/reviewed/unlocked reviews for evaluation
+    filtered = filtered.filter(r => r.employee_id === user.id || r.manager_id === user.id || (team_id && r.team_id === team_id) || ['submitted', 'reviewed', 'unlocked'].includes(r.status));
   }
 
   if (employee_id) filtered = filtered.filter(r => r.employee_id === employee_id);
-  if (quarter) filtered = filtered.filter(r => r.quarter === quarter);
+  if (quarter) {
+    const targetCode = getQuarterCode(quarter);
+    filtered = filtered.filter(r => r.quarter === quarter || getQuarterCode(r.quarter) === targetCode);
+  }
   if (year) filtered = filtered.filter(r => parseInt(r.year, 10) === parseInt(year, 10));
 
   res.json(filtered);
@@ -1099,9 +1126,9 @@ app.get('/api/quarterly-reviews/:id', authenticateToken, async (req, res) => {
 
   if (usePg) {
     const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
-    if (q.rows.length > 0) review = q.rows[0];
+    if (q.rows.length > 0) review = normalizeReviewLock(q.rows[0]);
   } else {
-    review = memQuarterlyReviews.find(r => r.id === id);
+    review = normalizeReviewLock(memQuarterlyReviews.find(r => r.id === id));
   }
 
   if (!review) return res.status(404).json({ error: 'Quarterly review not found.' });
@@ -1116,50 +1143,199 @@ app.post('/api/quarterly-reviews', authenticateToken, async (req, res) => {
   }
 
   const employee_id = req.user.id;
-  const existingIdx = memQuarterlyReviews.findIndex(r => r.employee_id === employee_id && r.quarter === quarter && parseInt(r.year, 10) === parseInt(year, 10));
+  const yearInt = parseInt(year, 10);
+  const qCode = getQuarterCode(quarter);
+  const isDraft = status === 'draft';
+  const finalStatus = isDraft ? 'draft' : 'submitted';
+  const shouldLock = !isDraft;
 
-  const reviewId = existingIdx >= 0 ? memQuarterlyReviews[existingIdx].id : 'qr-' + Date.now();
-  const reviewObj = {
-    id: reviewId,
-    employee_id,
-    manager_id: manager_id || null,
-    team_id: team_id || null,
-    quarter,
-    year: parseInt(year, 10),
-    status: status || 'submitted',
-    self_review_data,
-    kpi_data,
-    skill_matrix_data,
-    overall_score: overall_score || 4.5,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  };
+  try {
+    if (usePg) {
+      // Check if user already has a review for this quarter+year (matching exact label or Q1-Q4 prefix)
+      const existingQ = await pool.query(
+        'SELECT * FROM quarterly_reviews WHERE employee_id = $1 AND year = $2',
+        [employee_id, yearInt]
+      );
+      const existing = existingQ.rows.find(r => r.quarter === quarter || getQuarterCode(r.quarter) === qCode);
 
-  if (usePg) {
-    await pool.query(
-      `INSERT INTO quarterly_reviews (id, employee_id, manager_id, team_id, quarter, year, status, self_review_data, kpi_data, skill_matrix_data, overall_score, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
-       ON CONFLICT (employee_id, quarter, year) DO UPDATE SET
-         manager_id = EXCLUDED.manager_id,
-         team_id = EXCLUDED.team_id,
-         status = EXCLUDED.status,
-         self_review_data = EXCLUDED.self_review_data,
-         kpi_data = EXCLUDED.kpi_data,
-         skill_matrix_data = EXCLUDED.skill_matrix_data,
-         overall_score = EXCLUDED.overall_score,
-         updated_at = NOW()`,
-      [reviewObj.id, reviewObj.employee_id, reviewObj.manager_id, reviewObj.team_id, reviewObj.quarter, reviewObj.year, reviewObj.status,
-       JSON.stringify(reviewObj.self_review_data), JSON.stringify(reviewObj.kpi_data), JSON.stringify(reviewObj.skill_matrix_data), reviewObj.overall_score]
-    );
-  } else {
-    if (existingIdx >= 0) {
-      memQuarterlyReviews[existingIdx] = reviewObj;
+      if (existing) {
+        const normalized = normalizeReviewLock(existing);
+        if (normalized.is_locked) {
+          return res.status(403).json({
+            error: `Your ${existing.quarter} ${yearInt} assessment is already submitted and locked. Only Super Admin or HR can unlock it for resubmission.`
+          });
+        }
+
+        const updatedQ = await pool.query(
+          `UPDATE quarterly_reviews SET
+             quarter = $1,
+             manager_id = $2,
+             team_id = $3,
+             status = $4,
+             is_locked = $5,
+             self_review_data = $6,
+             kpi_data = $7,
+             skill_matrix_data = $8,
+             overall_score = $9,
+             updated_at = NOW()
+           WHERE id = $10
+           RETURNING *`,
+          [
+            quarter,
+            manager_id || existing.manager_id || null,
+            team_id || existing.team_id || null,
+            finalStatus,
+            shouldLock,
+            JSON.stringify(self_review_data),
+            JSON.stringify(kpi_data),
+            JSON.stringify(skill_matrix_data),
+            overall_score || 4.5,
+            existing.id
+          ]
+        );
+        return res.status(200).json(normalizeReviewLock(updatedQ.rows[0]));
+      }
+
+      const reviewId = 'qr-' + Date.now();
+      const insertedQ = await pool.query(
+        `INSERT INTO quarterly_reviews (id, employee_id, manager_id, team_id, quarter, year, status, is_locked, self_review_data, kpi_data, skill_matrix_data, overall_score, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+         RETURNING *`,
+        [
+          reviewId,
+          employee_id,
+          manager_id || null,
+          team_id || null,
+          quarter,
+          yearInt,
+          finalStatus,
+          shouldLock,
+          JSON.stringify(self_review_data),
+          JSON.stringify(kpi_data),
+          JSON.stringify(skill_matrix_data),
+          overall_score || 4.5
+        ]
+      );
+      return res.status(201).json(normalizeReviewLock(insertedQ.rows[0]));
     } else {
+      const existingIdx = memQuarterlyReviews.findIndex(
+        r => r.employee_id === employee_id && parseInt(r.year, 10) === yearInt && (r.quarter === quarter || getQuarterCode(r.quarter) === qCode)
+      );
+
+      if (existingIdx >= 0) {
+        const existing = normalizeReviewLock(memQuarterlyReviews[existingIdx]);
+        if (existing.is_locked) {
+          return res.status(403).json({
+            error: `Your ${existing.quarter} ${yearInt} assessment is already submitted and locked. Only Super Admin or HR can unlock it for resubmission.`
+          });
+        }
+        const updatedObj = {
+          ...existing,
+          quarter,
+          manager_id: manager_id || existing.manager_id || null,
+          team_id: team_id || existing.team_id || null,
+          status: finalStatus,
+          is_locked: shouldLock,
+          self_review_data,
+          kpi_data,
+          skill_matrix_data,
+          overall_score: overall_score || 4.5,
+          updated_at: new Date().toISOString()
+        };
+        memQuarterlyReviews[existingIdx] = updatedObj;
+        return res.status(200).json(updatedObj);
+      }
+
+      const reviewObj = {
+        id: 'qr-' + Date.now(),
+        employee_id,
+        manager_id: manager_id || null,
+        team_id: team_id || null,
+        quarter,
+        year: yearInt,
+        status: finalStatus,
+        is_locked: shouldLock,
+        unlocked_by: null,
+        unlocked_at: null,
+        self_review_data,
+        kpi_data,
+        skill_matrix_data,
+        overall_score: overall_score || 4.5,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
       memQuarterlyReviews.push(reviewObj);
+      return res.status(201).json(reviewObj);
     }
+  } catch (err) {
+    console.error('Error saving quarterly review:', err);
+    res.status(500).json({ error: 'Failed to save quarterly review.' });
+  }
+});
+
+// UNLOCK OR RE-LOCK A QUARTERLY REVIEW (SUPER ADMIN & HR ONLY)
+app.put('/api/quarterly-reviews/:id/lock', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const id = req.params.id;
+  const { is_locked } = req.body;
+
+  if (typeof is_locked !== 'boolean') {
+    return res.status(400).json({ error: 'is_locked (boolean) is required.' });
   }
 
-  res.status(201).json(reviewObj);
+  try {
+    if (usePg) {
+      const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
+      if (q.rows.length === 0) return res.status(404).json({ error: 'Quarterly review not found.' });
+
+      const current = q.rows[0];
+      const nextStatus = !is_locked
+        ? (['submitted', 'reviewed'].includes(current.status) ? 'unlocked' : current.status)
+        : (current.status === 'unlocked' ? 'submitted' : current.status);
+
+      const upd = await pool.query(
+        `UPDATE quarterly_reviews SET
+           is_locked = $1,
+           status = $2,
+           unlocked_by = $3,
+           unlocked_at = $4,
+           updated_at = NOW()
+         WHERE id = $5
+         RETURNING *`,
+        [
+          is_locked,
+          nextStatus,
+          !is_locked ? req.user.id : current.unlocked_by,
+          !is_locked ? new Date().toISOString() : current.unlocked_at,
+          id
+        ]
+      );
+      return res.json({
+        message: is_locked ? 'Quarterly review locked.' : 'Quarterly review unlocked for resubmission.',
+        review: normalizeReviewLock(upd.rows[0])
+      });
+    } else {
+      const review = memQuarterlyReviews.find(r => r.id === id);
+      if (!review) return res.status(404).json({ error: 'Quarterly review not found.' });
+
+      review.is_locked = is_locked;
+      if (!is_locked) {
+        if (['submitted', 'reviewed'].includes(review.status)) review.status = 'unlocked';
+        review.unlocked_by = req.user.id;
+        review.unlocked_at = new Date().toISOString();
+      } else if (review.status === 'unlocked') {
+        review.status = 'submitted';
+      }
+      review.updated_at = new Date().toISOString();
+
+      return res.json({
+        message: is_locked ? 'Quarterly review locked.' : 'Quarterly review unlocked for resubmission.',
+        review: normalizeReviewLock(review)
+      });
+    }
+  } catch (err) {
+    console.error('Error toggling quarterly review lock:', err);
+    res.status(500).json({ error: 'Failed to update quarterly review lock status.' });
+  }
 });
 
 app.put('/api/quarterly-reviews/:id/manager-review', authenticateToken, requireRoles('super_admin', 'admin', 'manager'), async (req, res) => {

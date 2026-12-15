@@ -217,6 +217,13 @@ const API = {
     });
   },
 
+  async setQuarterlyReviewLock(id, isLocked) {
+    return await this.request(`/api/quarterly-reviews/${id}/lock`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_locked: isLocked })
+    });
+  },
+
   // Roadmaps & Assigned Tasks
   async getRoadmaps(params = {}) {
     const query = new URLSearchParams(params).toString();
