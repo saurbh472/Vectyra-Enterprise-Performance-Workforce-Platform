@@ -77,7 +77,7 @@ function closeModal() {
 }
 
 function closeOverlay(e) {
-  if (e.target.id === 'overlay') closeModal();
+  // Disabled backdrop click-to-close: modals only close via explicit Close / Cancel buttons
 }
 
 function injectForgotPassword() {

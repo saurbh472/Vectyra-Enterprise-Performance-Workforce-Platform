@@ -36,13 +36,22 @@ async function pageTeams() {
   </div>`;
 }
 
-function openCreateTeam() {
+async function openCreateTeam() {
+  if (!allDepartments.length) {
+    await loadMeta();
+  }
+  const depts = allDepartments.length ? allDepartments : (isDemo ? MOCK_DEPARTMENTS : []);
   document.getElementById('modalTitle').textContent = 'Create New Team';
   document.getElementById('modalSub').textContent   = 'Set up a team and assign a manager';
   const managers = allUsers.filter(u=>['manager','admin','super_admin'].includes(u.role));
   document.getElementById('modalBody').innerHTML = `
     <div class="form-group mb16"><label class="form-label">Team Name *</label><input class="form-input" id="nt_name" placeholder="e.g. Frontend Engineering"></div>
-    <div class="form-group mb16"><label class="form-label">Department</label><input class="form-input" id="nt_dept" placeholder="Engineering, Marketing…"></div>
+    <div class="form-group mb16"><label class="form-label">Department</label>
+      <select class="form-input" id="nt_dept">
+        <option value="">— Select department —</option>
+        ${depts.map(d => `<option value="${escapeHtml(d.name)}">${escapeHtml(d.name)}</option>`).join('')}
+      </select>
+    </div>
     <div class="form-group mb16"><label class="form-label">Assigned Manager</label>
       <select class="form-input" id="nt_mgr">
         <option value="">— Select manager —</option>

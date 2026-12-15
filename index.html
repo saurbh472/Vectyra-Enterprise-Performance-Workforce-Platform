@@ -104,14 +104,14 @@
 <div class="toast-wrap" id="toastWrap"></div>
 
 <!-- MODAL OVERLAY -->
-<div class="overlay" id="overlay" onclick="closeOverlay(event)">
+<div class="overlay" id="overlay">
   <div class="modal" id="modal">
     <div class="modal-head">
       <div>
         <div class="card-title" id="modalTitle"></div>
         <div class="card-sub" id="modalSub"></div>
       </div>
-      <button class="modal-close" onclick="document.getElementById('overlay').classList.remove('open')">✕</button>
+      <button class="modal-close" onclick="closeModal()">✕</button>
     </div>
     <div class="modal-body" id="modalBody"></div>
   </div>
