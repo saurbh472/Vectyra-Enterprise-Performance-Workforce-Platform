@@ -119,15 +119,29 @@ const DEFAULT_QUESTION_TEMPLATES = {
   }
 };
 
+let cachedQuestionTemplates = null;
+
+function setCachedQuestionTemplates(remoteMap) {
+  if (!remoteMap || typeof remoteMap !== 'object') {
+    cachedQuestionTemplates = null;
+    return;
+  }
+  cachedQuestionTemplates = { ...DEFAULT_QUESTION_TEMPLATES, ...remoteMap };
+}
+
 function getTemplates() {
+  if (!isDemo && cachedQuestionTemplates) {
+    return cachedQuestionTemplates;
+  }
   const saved = localStorage.getItem('PC_QUESTION_TEMPLATES');
   if (saved) {
-    try { return JSON.parse(saved); } catch(e){}
+    try { return { ...DEFAULT_QUESTION_TEMPLATES, ...JSON.parse(saved) }; } catch(e){}
   }
   return DEFAULT_QUESTION_TEMPLATES;
 }
 
 function saveTemplates(tpls) {
-  localStorage.setItem('PC_QUESTION_TEMPLATES', JSON.stringify(tpls));
+  cachedQuestionTemplates = { ...DEFAULT_QUESTION_TEMPLATES, ...tpls };
+  localStorage.setItem('PC_QUESTION_TEMPLATES', JSON.stringify(cachedQuestionTemplates));
   toast('✅ Form Templates updated & published!', 'success');
 }

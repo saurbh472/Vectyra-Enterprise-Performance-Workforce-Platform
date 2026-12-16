@@ -74,22 +74,18 @@ async function saveNewDepartment() {
   const exists = allDepartments.some(d => d.name.toLowerCase() === name.toLowerCase());
   if (exists) return toast('A department with this name already exists', 'warn');
 
-  const newDept = {
-    id: 'd-' + Date.now(),
-    name: name,
-    description: desc || ''
-  };
-
-  if (!isDemo) {
+  if (isDemo) {
+    const newDept = { id: 'd-' + Date.now(), name, description: desc || '' };
+    saveDepartments([...allDepartments, newDept]);
+  } else {
     try {
-      await API.createDepartment(name);
-    } catch(e) {
-      console.warn('API createDepartment error:', e.message);
+      await API.createDepartment(name, desc || '');
+    } catch (e) {
+      return toast('Error creating department: ' + e.message, 'err');
     }
+    await loadMeta();
   }
 
-  const updated = [...allDepartments, newDept];
-  saveDepartments(updated);
   closeModal();
   toast(`Department "${name}" created!`, 'success');
   pageDepartments();
@@ -122,15 +118,23 @@ async function updateDepartment(id) {
   const desc = v('deptModalDesc');
   if (!name) return toast('Please enter a department name', 'warn');
 
-  const idx = allDepartments.findIndex(item => item.id === id);
-  if (idx === -1) return;
+  if (isDemo) {
+    const idx = allDepartments.findIndex(item => item.id === id);
+    if (idx === -1) return;
+    allDepartments[idx].name = name;
+    allDepartments[idx].description = desc || '';
+    saveDepartments(allDepartments);
+  } else {
+    try {
+      await API.updateDepartment(id, { name, description: desc || '' });
+    } catch (err) {
+      return toast('Error updating department: ' + err.message, 'err');
+    }
+    await loadMeta();
+  }
 
-  allDepartments[idx].name = name;
-  allDepartments[idx].description = desc || '';
-
-  saveDepartments(allDepartments);
   closeModal();
-  toast(`Department updated successfully!`, 'success');
+  toast('Department updated successfully!', 'success');
   pageDepartments();
 }
 
@@ -140,13 +144,18 @@ async function deleteDepartment(id) {
 
   if (!confirm(`Are you sure you want to delete department "${d.name}"?`)) return;
 
-  const updated = allDepartments.filter(item => item.id !== id);
-  saveDepartments(updated);
+  if (isDemo) {
+    const updated = allDepartments.filter(item => item.id !== id);
+    saveDepartments(updated);
+  } else {
+    try {
+      await API.deleteDepartment(id);
+    } catch (err) {
+      return toast('Error deleting department: ' + err.message, 'err');
+    }
+    await loadMeta();
+  }
+
   toast(`Department "${d.name}" removed`, 'info');
   pageDepartments();
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }

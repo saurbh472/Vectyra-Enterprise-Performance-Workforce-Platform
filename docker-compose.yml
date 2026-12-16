@@ -26,14 +26,17 @@ services:
       - PORT=3000
       - HOST=0.0.0.0
       - NODE_ENV=production
-      - JWT_SECRET=${JWT_SECRET:-vectyra_super_secret_jwt_key_2026}
+      - JWT_SECRET=${JWT_SECRET:?Set a strong random JWT_SECRET (24+ chars) in .env}
+      - CORS_ORIGIN=${CORS_ORIGIN:-}
+      - SUPERADMIN_EMAIL=${SUPERADMIN_EMAIL:-admin@gmail.com}
+      - SUPERADMIN_PASSWORD=${SUPERADMIN_PASSWORD:-superadmin}
       # PostgreSQL database connection configuration
       - PGHOST=postgres
       - PGPORT=5432
-      - PGUSER=${DB_USER:-postgres}
-      - PGPASSWORD=${DB_PASSWORD:-postgres}
+      - PGUSER=${DB_USER:-vectyra}
+      - PGPASSWORD=${DB_PASSWORD:?Set a strong DB_PASSWORD in .env}
       - PGDATABASE=${DB_NAME:-vectyra}
-      - DATABASE_URL=postgres://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-vectyra}
+      - DATABASE_URL=postgres://${DB_USER:-vectyra}:${DB_PASSWORD:?Set a strong DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-vectyra}
     depends_on:
       postgres:
         condition: service_healthy
@@ -46,8 +49,8 @@ services:
     container_name: vectyra-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_USER: ${DB_USER:-vectyra}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set a strong DB_PASSWORD in .env}
       POSTGRES_DB: ${DB_NAME:-vectyra}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -56,7 +59,7 @@ services:
       # Localhost binding for DB security (change to 0.0.0.0 or remove if not needed externally)
       - "127.0.0.1:${DB_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-vectyra}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-vectyra} -d ${DB_NAME:-vectyra}"]
       interval: 5s
       timeout: 5s
       retries: 5

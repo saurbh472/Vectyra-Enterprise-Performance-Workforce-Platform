@@ -127,8 +127,8 @@ function addQuestionItem() {
   list.appendChild(row);
 }
 
-function saveActiveTemplate() {
-  const tpls = getTemplates();
+async function saveActiveTemplate() {
+  const tpls = { ...getTemplates() };
   const metricInputs = document.querySelectorAll('.metric-input');
   const questionInputs = document.querySelectorAll('.question-input');
 
@@ -144,7 +144,17 @@ function saveActiveTemplate() {
     if (val) newQuestions.push({ id: `${currentTemplateTab}_q_${i}`, question: val });
   });
 
-  tpls[currentTemplateTab] = { metrics: newMetrics, questions: newQuestions };
+  const updatedEntry = { metrics: newMetrics, questions: newQuestions };
+
+  if (!isDemo) {
+    try {
+      await API.saveQuestionTemplate(currentTemplateTab, updatedEntry);
+    } catch (err) {
+      return toast('Error saving template to database: ' + err.message, 'err');
+    }
+  }
+
+  tpls[currentTemplateTab] = updatedEntry;
   saveTemplates(tpls);
   const area = document.getElementById('submitTemplateArea');
   if (area) {
@@ -154,10 +164,18 @@ function saveActiveTemplate() {
   }
 }
 
-function resetQuestionTemplates() {
-  if (!confirm('Reset all form templates to original default questions?')) return;
+async function resetQuestionTemplates() {
+  if (!confirm('Reset all form templates to original default questions for all users?')) return;
+  if (!isDemo) {
+    try {
+      await API.resetQuestionTemplates();
+      if (typeof setCachedQuestionTemplates === 'function') setCachedQuestionTemplates({});
+    } catch (err) {
+      return toast('Error resetting templates: ' + err.message, 'err');
+    }
+  }
   localStorage.removeItem('PC_QUESTION_TEMPLATES');
-  toast('Reset to default templates', 'info');
+  toast('Reset to default templates in PostgreSQL', 'info');
   const area = document.getElementById('submitTemplateArea');
   if (area) {
     area.innerHTML = buildQuestionTemplatesEditorHtml();

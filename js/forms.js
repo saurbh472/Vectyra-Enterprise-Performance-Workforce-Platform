@@ -25,7 +25,7 @@ function buildForm(type) {
        <div class="form-group"><label class="form-label">Subject (Who is this review for?)</label>
          <select class="form-input" id="fb_subject">
            <option value="">— Select a person —</option>
-           ${allUsers.filter(u => u.id !== currentProfile?.id).map(u => `<option value="${u.id}">${u.full_name} (${roleLabel(u.role)})</option>`).join('')}
+           ${allUsers.filter(u => u.id !== currentProfile?.id).map(u => `<option value="${u.id}">${escapeHtml(u.full_name)} (${roleLabel(u.role)})</option>`).join('')}
          </select>
        </div>
       <div class="rating-group"><div class="rating-qlabel">Overall Rating</div>${fRating('rating_overall')}</div>
@@ -54,7 +54,7 @@ function buildStructuredForm(type, tpl) {
         <div class="form-group mb24" style="background:rgba(225,29,72,.06);border:1px solid rgba(225,29,72,.2);border-radius:10px;padding:14px 16px;display:flex;align-items:center;gap:12px">
           <div style="width:40px;height:40px;border-radius:10px;flex-shrink:0;background:linear-gradient(135deg,#e11d48,#be185d);display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:#fff">${avatarInitials(currentProfile?.full_name)}</div>
           <div>
-            <div style="font-size:13px;font-weight:700;color:var(--text)">${currentProfile?.full_name}</div>
+            <div style="font-size:13px;font-weight:700;color:var(--text)">${escapeHtml(currentProfile?.full_name)}</div>
             <div style="font-size:11px;color:var(--t3)">Self Assessment — This review is about you</div>
           </div>
         </div>
@@ -85,7 +85,7 @@ function buildStructuredForm(type, tpl) {
                 if (teamManagers.length) {
                   html += `<optgroup label="🌟 Your Team Manager & Leadership">`;
                   html += teamManagers.map(u =>
-                    `<option value="${u.id}" ${u.id === defaultSelectId ? 'selected' : ''}>${u.full_name} (${roleLabel(u.role)}${u.id === explicitMgr?.id ? ' • Team Manager' : ' • Team Leadership'})</option>`
+                    `<option value="${u.id}" ${u.id === defaultSelectId ? 'selected' : ''}>${escapeHtml(u.full_name)} (${roleLabel(u.role)}${u.id === explicitMgr?.id ? ' • Team Manager' : ' • Team Leadership'})</option>`
                   ).join('');
                   html += `</optgroup>`;
                 }
@@ -93,7 +93,7 @@ function buildStructuredForm(type, tpl) {
                 if (otherManagers.length) {
                   html += `<optgroup label="🏢 Other Managers & Leadership">`;
                   html += otherManagers.map(u =>
-                    `<option value="${u.id}">${u.full_name} (${roleLabel(u.role)}${u.department ? ' • ' + u.department : ''})</option>`
+                    `<option value="${u.id}">${escapeHtml(u.full_name)} (${roleLabel(u.role)}${u.department ? ' • ' + escapeHtml(u.department) : ''})</option>`
                   ).join('');
                   html += `</optgroup>`;
                 }
@@ -109,7 +109,7 @@ function buildStructuredForm(type, tpl) {
               return '<option value="">— Select a person —</option>' +
                 pool.map(u => {
                   const alreadyDone = lockedPeerIds.includes(u.id);
-                  return `<option value="${u.id}" ${alreadyDone ? 'disabled' : ''}>${u.full_name} (${roleLabel(u.role)}${u.department ? ' • ' + u.department : ''})${alreadyDone ? ` — ✓ Already Submitted (${yrLabel})` : ''}</option>`;
+                  return `<option value="${u.id}" ${alreadyDone ? 'disabled' : ''}>${escapeHtml(u.full_name)} (${roleLabel(u.role)}${u.department ? ' • ' + escapeHtml(u.department) : ''})${alreadyDone ? ` — ✓ Already Submitted (${yrLabel})` : ''}</option>`;
                 }).join('');
             })()}
           </select>

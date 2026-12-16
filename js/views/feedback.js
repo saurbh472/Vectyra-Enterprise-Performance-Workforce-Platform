@@ -1046,8 +1046,3 @@ function exportReportCSV(scope, idVal) {
 function exportCSV() {
   openExportCSVModal();
 }
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}

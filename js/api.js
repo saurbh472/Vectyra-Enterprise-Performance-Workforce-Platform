@@ -128,10 +128,41 @@ const API = {
     return await this.request('/api/departments');
   },
 
-  async createDepartment(name) {
+  async createDepartment(name, description = '') {
     return await this.request('/api/departments', {
       method: 'POST',
-      body: JSON.stringify({ name })
+      body: JSON.stringify({ name, description })
+    });
+  },
+
+  async updateDepartment(id, data) {
+    return await this.request(`/api/departments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async deleteDepartment(id) {
+    return await this.request(`/api/departments/${id}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // Annual Feedback Question Templates (PostgreSQL)
+  async getQuestionTemplates() {
+    return await this.request('/api/question-templates');
+  },
+
+  async saveQuestionTemplate(type, data) {
+    return await this.request(`/api/question-templates/${encodeURIComponent(type)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async resetQuestionTemplates() {
+    return await this.request('/api/question-templates', {
+      method: 'DELETE'
     });
   },
 

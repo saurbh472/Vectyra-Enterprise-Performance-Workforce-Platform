@@ -121,8 +121,3 @@ async function updateTeamManager(teamId, managerId) {
   toast('Team manager updated!', 'success');
   await loadMeta();
 }
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}

@@ -177,14 +177,18 @@ async function loadMeta() {
   }
   
   try {
-    const [users, teams, depts] = await Promise.all([
+    const [users, teams, depts, qTpls] = await Promise.all([
       API.getUsers().catch(() => MOCK_PROFILES),
       API.getTeams().catch(() => MOCK_TEAMS),
-      API.getDepartments().catch(() => MOCK_DEPARTMENTS)
+      API.getDepartments().catch(() => MOCK_DEPARTMENTS),
+      (typeof API.getQuestionTemplates === 'function' ? API.getQuestionTemplates().catch(() => null) : Promise.resolve(null))
     ]);
     allUsers = users || [];
     allTeams = teams || [];
     allDepartments = depts || [];
+    if (qTpls && typeof setCachedQuestionTemplates === 'function') {
+      setCachedQuestionTemplates(qTpls);
+    }
   } catch(err) {
     console.warn('Error loading users/teams/depts:', err);
   }

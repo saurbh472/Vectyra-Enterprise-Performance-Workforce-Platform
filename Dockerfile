@@ -39,9 +39,9 @@ USER node
 # Expose the application port
 EXPOSE 3000
 
-# Health check to ensure Express server responds
+# Health check to ensure Express API & server respond
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:3000/ || exit 1
+  CMD curl -f http://localhost:3000/api/health || exit 1
 
 # Start the unified application
 CMD ["node", "server.js"]

@@ -9,11 +9,62 @@ require('dotenv').config();
 const app = express();
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
+const IS_PROD = process.env.NODE_ENV === 'production';
 const JWT_SECRET = process.env.JWT_SECRET || 'vectyra_super_secret_jwt_key_2026';
 
-app.use(cors());
-app.use(express.json());
-app.use(express.static(__dirname));
+const INSECURE_JWT_DEFAULTS = new Set([
+  'vectyra_super_secret_jwt_key_2026',
+  'pulsecheck_super_secret_jwt_key_2026',
+  'your_secure_jwt_secret_key'
+]);
+
+if (IS_PROD && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 24 || INSECURE_JWT_DEFAULTS.has(process.env.JWT_SECRET))) {
+  console.error('❌ FATAL SECURITY ERROR: You must set a strong, unique JWT_SECRET (24+ characters) in production!');
+  process.exit(1);
+}
+
+// Security headers (zero-dependency hardening)
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Configurable CORS (restrict via CORS_ORIGIN in production, e.g. https://vectyra.company.com)
+const corsOrigin = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()) : true;
+app.use(cors({ origin: corsOrigin, credentials: true }));
+app.use(express.json({ limit: '2mb' }));
+
+// Serve ONLY public frontend asset directories — NEVER expose root (__dirname / .env / server.js / .git)
+app.use('/js', express.static(path.join(__dirname, 'js')));
+app.use('/styles', express.static(path.join(__dirname, 'styles')));
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/index.html', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+
+// In-memory login brute-force rate limiter (15 attempts per IP per 15 minutes)
+const loginAttempts = new Map();
+function loginRateLimiter(req, res, next) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'unknown';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxAttempts = 15;
+  const entry = loginAttempts.get(ip);
+
+  if (entry && now - entry.firstAt < windowMs) {
+    if (entry.count >= maxAttempts) {
+      const retryMin = Math.ceil((windowMs - (now - entry.firstAt)) / 60000);
+      return res.status(429).json({ error: `Too many login attempts. Please try again in ${retryMin} minute(s).` });
+    }
+    entry.count += 1;
+  } else {
+    loginAttempts.set(ip, { count: 1, firstAt: now });
+  }
+  req._loginRateKey = ip;
+  next();
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // POSTGRES DB CONNECTION POOL & IN-MEMORY STORE FALLBACK
@@ -26,15 +77,15 @@ const pgConfig = {
   password: process.env.PGPASSWORD || 'postgres',
   database: process.env.PGDATABASE || 'vectyra',
   ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : false,
-  connectionTimeoutMillis: 2000
+  connectionTimeoutMillis: 5000
 };
 
 // ═══════════════════════════════════════════════════════════════════════
-// HARDCODED DEFAULT SUPER ADMIN CREDENTIALS & IDEMPOTENT CREATION
+// DEFAULT SUPER ADMIN CREDENTIALS (CONFIGURABLE VIA ENV) & IDEMPOTENT CREATION
 // ═══════════════════════════════════════════════════════════════════════
-const HARDCODED_SUPERADMIN_EMAIL = 'admin@gmail.com';
-const HARDCODED_SUPERADMIN_PASS  = 'superadmin';
-const HARDCODED_SUPERADMIN_NAME  = 'Super Admin';
+const HARDCODED_SUPERADMIN_EMAIL = process.env.SUPERADMIN_EMAIL || 'admin@gmail.com';
+const HARDCODED_SUPERADMIN_PASS  = process.env.SUPERADMIN_PASSWORD || 'superadmin';
+const HARDCODED_SUPERADMIN_NAME  = process.env.SUPERADMIN_NAME || 'Super Admin';
 
 let pool = null;
 let usePg = false;
@@ -66,6 +117,7 @@ let memFeedbackSettings = {
   updated_at: new Date().toISOString()
 };
 let memFeedbackOverrides = [];
+let memQuestionTemplates = {};
 let memCycles = [
   { id: 'c1', title: 'Q3 2026 Performance Review', start_date: '2026-07-01', end_date: '2026-09-30', status: 'active', created_at: new Date().toISOString() },
   { id: 'c2', title: 'H1 2026 Annual Assessment', start_date: '2026-01-01', end_date: '2026-06-30', status: 'completed', created_at: new Date().toISOString() }
@@ -312,6 +364,9 @@ async function initDbConnection() {
   await initSeedUsers();
   try {
     pool = new Pool(pgConfig);
+    pool.on('error', (err) => {
+      console.error('⚠️ Unexpected PostgreSQL idle client error:', err.message);
+    });
     const client = await pool.connect();
     console.log('✅ Connected to PostgreSQL database successfully!');
     usePg = true;
@@ -320,7 +375,11 @@ async function initDbConnection() {
     // Auto-create tables if they don't exist
     await createPgTables();
   } catch (err) {
-    console.log('⚠️ PostgreSQL connection failed or database not configured:', err.message);
+    console.error('⚠️ PostgreSQL connection failed or database not configured:', err.message);
+    if (IS_PROD && process.env.ALLOW_IN_MEMORY_FALLBACK !== 'true') {
+      console.error('❌ Refusing to start in in-memory mode in production. Fix PostgreSQL connectivity and restart.');
+      process.exit(1);
+    }
     console.log('ℹ️ Operating using high-performance internal PostgreSQL-compatible database server mode.');
     usePg = false;
   }
@@ -459,7 +518,19 @@ async function createPgTables() {
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(user_id, year, feedback_type)
       );
+
+      CREATE TABLE IF NOT EXISTS question_templates (
+        feedback_type VARCHAR(30) PRIMARY KEY,
+        template_data JSONB NOT NULL,
+        updated_by VARCHAR(50),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
     `);
+
+    // Add description column to departments if not present in existing PG table
+    try {
+      await pool.query('ALTER TABLE departments ADD COLUMN IF NOT EXISTS description TEXT');
+    } catch (e) {}
 
     // Ensure default global feedback settings row exists
     try {
@@ -587,8 +658,8 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', mode: usePg ? 'postgresql' : 'in-memory', timestamp: new Date().toISOString() });
 });
 
-// 1. AUTH LOGIN
-app.post('/api/auth/login', async (req, res) => {
+// 1. AUTH LOGIN (RATE LIMITED)
+app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
 
@@ -599,6 +670,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (q.rows.length > 0) user = q.rows[0];
     } catch (err) {
       console.error('PG query error:', err);
+      return res.status(500).json({ error: 'Authentication service temporarily unavailable.' });
     }
   } else {
     user = memProfiles.find(p => p.email.toLowerCase() === email.trim().toLowerCase());
@@ -608,6 +680,9 @@ app.post('/api/auth/login', async (req, res) => {
 
   const validPassword = await bcrypt.compare(password, user.password_hash);
   if (!validPassword) return res.status(401).json({ error: 'Invalid email or password.' });
+
+  // Clear rate-limit counter on successful login
+  if (req._loginRateKey) loginAttempts.delete(req._loginRateKey);
 
   // Generate JWT token
   const token = jwt.sign(
@@ -879,28 +954,158 @@ app.delete('/api/users/:id', authenticateToken, requireRoles('super_admin'), asy
   res.json({ message: 'User account removed.' });
 });
 
-// 7. DEPARTMENTS
+// 7. DEPARTMENTS (FULL POSTGRESQL CRUD)
 app.get('/api/departments', authenticateToken, async (req, res) => {
-  if (usePg) {
-    const q = await pool.query('SELECT * FROM departments ORDER BY name ASC');
-    res.json(q.rows);
-  } else {
-    res.json(memDepartments);
+  try {
+    if (usePg) {
+      const q = await pool.query('SELECT * FROM departments ORDER BY name ASC');
+      res.json(q.rows);
+    } else {
+      res.json(memDepartments);
+    }
+  } catch (err) {
+    console.error('Get departments error:', err);
+    res.status(500).json({ error: 'Failed to load departments.' });
   }
 });
 
 app.post('/api/departments', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
-  const { name } = req.body;
-  if (!name) return res.status(400).json({ error: 'Department name is required.' });
+  const { name, description } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Department name is required.' });
+  const cleanName = name.trim();
+  const cleanDesc = description ? String(description).trim() : '';
 
   const id = 'd-' + Date.now();
-  if (usePg) {
-    await pool.query('INSERT INTO departments (id, name) VALUES ($1, $2)', [id, name]);
-  } else {
-    memDepartments.push({ id, name, created_at: new Date().toISOString() });
+  try {
+    if (usePg) {
+      await pool.query('INSERT INTO departments (id, name, description) VALUES ($1, $2, $3)', [id, cleanName, cleanDesc]);
+    } else {
+      memDepartments.push({ id, name: cleanName, description: cleanDesc, created_at: new Date().toISOString() });
+    }
+    res.status(201).json({ id, name: cleanName, description: cleanDesc });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(400).json({ error: 'A department with this name already exists.' });
+    }
+    console.error('Create department error:', err);
+    res.status(500).json({ error: 'Failed to create department.' });
   }
+});
 
-  res.status(201).json({ id, name });
+app.put('/api/departments/:id', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const id = req.params.id;
+  const { name, description } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Department name is required.' });
+  const cleanName = name.trim();
+  const cleanDesc = description !== undefined ? String(description).trim() : '';
+
+  try {
+    if (usePg) {
+      const existingQ = await pool.query('SELECT * FROM departments WHERE id = $1', [id]);
+      if (existingQ.rows.length === 0) return res.status(404).json({ error: 'Department not found.' });
+      const oldName = existingQ.rows[0].name;
+
+      await pool.query('UPDATE departments SET name = $1, description = $2 WHERE id = $3', [cleanName, cleanDesc, id]);
+      // Keep team and profile department references synced if department was renamed
+      if (oldName !== cleanName) {
+        await pool.query('UPDATE teams SET department = $1 WHERE department = $2', [cleanName, oldName]);
+        await pool.query('UPDATE profiles SET department = $1 WHERE department = $2', [cleanName, oldName]);
+      }
+    } else {
+      const d = memDepartments.find(x => x.id === id);
+      if (!d) return res.status(404).json({ error: 'Department not found.' });
+      const oldName = d.name;
+      d.name = cleanName;
+      d.description = cleanDesc;
+      if (oldName !== cleanName) {
+        memTeams.forEach(t => { if (t.department === oldName) t.department = cleanName; });
+        memProfiles.forEach(p => { if (p.department === oldName) p.department = cleanName; });
+      }
+    }
+    res.json({ id, name: cleanName, description: cleanDesc, message: 'Department updated successfully.' });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(400).json({ error: 'A department with this name already exists.' });
+    }
+    console.error('Update department error:', err);
+    res.status(500).json({ error: 'Failed to update department.' });
+  }
+});
+
+app.delete('/api/departments/:id', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const id = req.params.id;
+  try {
+    if (usePg) {
+      const del = await pool.query('DELETE FROM departments WHERE id = $1 RETURNING id', [id]);
+      if (del.rows.length === 0) return res.status(404).json({ error: 'Department not found.' });
+    } else {
+      memDepartments = memDepartments.filter(d => d.id !== id);
+    }
+    res.json({ message: 'Department deleted successfully.' });
+  } catch (err) {
+    console.error('Delete department error:', err);
+    res.status(500).json({ error: 'Failed to delete department.' });
+  }
+});
+
+// 7B. QUESTION TEMPLATES (POSTGRESQL PERSISTENCE FOR ANNUAL FEEDBACK FORMS)
+app.get('/api/question-templates', authenticateToken, async (req, res) => {
+  try {
+    if (usePg) {
+      const q = await pool.query('SELECT feedback_type, template_data FROM question_templates');
+      const map = {};
+      q.rows.forEach(r => {
+        map[r.feedback_type] = typeof r.template_data === 'string' ? JSON.parse(r.template_data) : r.template_data;
+      });
+      return res.json(map);
+    }
+    res.json(memQuestionTemplates);
+  } catch (err) {
+    console.error('Get question templates error:', err);
+    res.status(500).json({ error: 'Failed to load form templates.' });
+  }
+});
+
+app.put('/api/question-templates/:type', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const fType = req.params.type;
+  const { metrics, questions } = req.body;
+  if (!Array.isArray(metrics) || !Array.isArray(questions)) {
+    return res.status(400).json({ error: 'metrics and questions arrays are required.' });
+  }
+  const tplData = { metrics, questions };
+  try {
+    if (usePg) {
+      await pool.query(
+        `INSERT INTO question_templates (feedback_type, template_data, updated_by, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (feedback_type) DO UPDATE SET
+           template_data = EXCLUDED.template_data,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [fType, JSON.stringify(tplData), req.user.id]
+      );
+    } else {
+      memQuestionTemplates[fType] = tplData;
+    }
+    res.json({ feedback_type: fType, template_data: tplData, message: 'Form template saved to PostgreSQL.' });
+  } catch (err) {
+    console.error('Save question template error:', err);
+    res.status(500).json({ error: 'Failed to save form template.' });
+  }
+});
+
+app.delete('/api/question-templates', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  try {
+    if (usePg) {
+      await pool.query('DELETE FROM question_templates');
+    } else {
+      memQuestionTemplates = {};
+    }
+    res.json({ message: 'All form templates reset to defaults.' });
+  } catch (err) {
+    console.error('Reset question templates error:', err);
+    res.status(500).json({ error: 'Failed to reset form templates.' });
+  }
 });
 
 // 8. TEAMS
@@ -998,6 +1203,59 @@ app.post('/api/cycles', authenticateToken, requireRoles('super_admin', 'admin'),
   res.status(201).json(newCycle);
 });
 
+// Helper: Resolve a manager's owned/assigned team IDs and user role/team maps for strict isolation
+async function getManagerScope(managerId) {
+  const mgrTeamIds = new Set();
+  const userRoleMap = {};
+  const userTeamMap = {};
+
+  if (usePg) {
+    const [pQ, tQ] = await Promise.all([
+      pool.query('SELECT id, role, team_id FROM profiles'),
+      pool.query('SELECT id, manager_id FROM teams')
+    ]);
+    pQ.rows.forEach(p => {
+      userRoleMap[p.id] = p.role;
+      userTeamMap[p.id] = p.team_id;
+      if (p.id === managerId && p.team_id) mgrTeamIds.add(p.team_id);
+    });
+    tQ.rows.forEach(t => {
+      if (t.manager_id === managerId) mgrTeamIds.add(t.id);
+    });
+  } else {
+    memProfiles.forEach(p => {
+      userRoleMap[p.id] = p.role;
+      userTeamMap[p.id] = p.team_id;
+      if (p.id === managerId && p.team_id) mgrTeamIds.add(p.team_id);
+    });
+    memTeams.forEach(t => {
+      if (t.manager_id === managerId) mgrTeamIds.add(t.id);
+    });
+  }
+
+  return { mgrTeamIds, userRoleMap, userTeamMap };
+}
+
+function isFeedbackVisibleToManager(f, managerId, scope) {
+  // Strictly allow ONLY Self Assessment ('self'), Cross Functional ('360'), and Peer Review ('peer')
+  if (!['self', '360', 'peer'].includes(f.feedback_type)) return false;
+
+  const receiverRole = scope.userRoleMap[f.receiver_id] || 'employee';
+  const giverRole = scope.userRoleMap[f.giver_id] || 'employee';
+
+  // NEVER expose another Manager's, HR's, or Super Admin's feedback (either as receiver OR as giver)
+  if (receiverRole !== 'employee') return false;
+  if (giverRole !== 'employee') return false;
+
+  // Scope strictly to employees belonging to this manager's team(s)
+  const receiverTeam = scope.userTeamMap[f.receiver_id];
+  const giverTeam = scope.userTeamMap[f.giver_id];
+  return Boolean(
+    (receiverTeam && scope.mgrTeamIds.has(receiverTeam)) ||
+    (giverTeam && scope.mgrTeamIds.has(giverTeam))
+  );
+}
+
 // 10. FEEDBACK
 app.get('/api/feedback', authenticateToken, async (req, res) => {
   const user = req.user;
@@ -1041,16 +1299,16 @@ app.get('/api/feedback', authenticateToken, async (req, res) => {
     }
 
     if (user.role === 'manager') {
-      // Manager sees ONLY Self Assessment ('self'), Cross Functional ('360'), and Peer Review ('peer')
-      // Manager CANNOT see 'manager' feedback, 'hr' (HR & Culture), or 'exit', nor feedback for HR/SuperAdmin
+      // Strict isolation: Manager sees ONLY 'self', '360', 'peer' feedback for employees in THEIR OWN team(s).
+      // One manager NEVER sees another manager's feedback, HR/SuperAdmin feedback, 'manager' feedback, 'hr' feedback, or other teams' feedback.
+      const scope = await getManagerScope(user.id);
       const q = await pool.query(
-        `SELECT f.* FROM feedback f
-         LEFT JOIN profiles p ON f.receiver_id = p.id
-         WHERE f.feedback_type IN ('self', '360', 'peer')
-           AND COALESCE(p.role, 'employee') NOT IN ('super_admin', 'admin')
-         ORDER BY f.created_at DESC`
+        `SELECT * FROM feedback
+         WHERE feedback_type IN ('self', '360', 'peer')
+         ORDER BY created_at DESC`
       );
-      return res.json(q.rows);
+      const filtered = q.rows.filter(f => isFeedbackVisibleToManager(f, user.id, scope));
+      return res.json(filtered);
     }
 
     // Employees: only their own submitted feedback
@@ -1087,10 +1345,8 @@ app.get('/api/feedback', authenticateToken, async (req, res) => {
     }
 
     if (user.role === 'manager') {
-      const filtered = memFeedback.filter(f => {
-        const receiverRole = getProfileRole(f.receiver_id) || 'employee';
-        return ['self', '360', 'peer'].includes(f.feedback_type) && !['super_admin', 'admin'].includes(receiverRole);
-      });
+      const scope = await getManagerScope(user.id);
+      const filtered = memFeedback.filter(f => isFeedbackVisibleToManager(f, user.id, scope));
       return res.json(filtered);
     }
 
@@ -1720,17 +1976,42 @@ app.get('/api/quarterly-reviews', authenticateToken, async (req, res) => {
 
 app.get('/api/quarterly-reviews/:id', authenticateToken, async (req, res) => {
   const id = req.params.id;
+  const user = req.user;
   let review = null;
 
-  if (usePg) {
-    const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
-    if (q.rows.length > 0) review = normalizeReviewLock(q.rows[0]);
-  } else {
-    review = normalizeReviewLock(memQuarterlyReviews.find(r => r.id === id));
-  }
+  try {
+    if (usePg) {
+      const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
+      if (q.rows.length > 0) review = normalizeReviewLock(q.rows[0]);
+    } else {
+      review = normalizeReviewLock(memQuarterlyReviews.find(r => r.id === id));
+    }
 
-  if (!review) return res.status(404).json({ error: 'Quarterly review not found.' });
-  res.json(review);
+    if (!review) return res.status(404).json({ error: 'Quarterly review not found.' });
+
+    // Strict RBAC / IDOR enforcement on single quarterly review fetch
+    if (user.role === 'employee' && review.employee_id !== user.id) {
+      return res.status(403).json({ error: 'Access denied. You can only view your own quarterly reviews.' });
+    }
+
+    if (user.role === 'manager' && review.employee_id !== user.id) {
+      if (review.status === 'draft') {
+        return res.status(403).json({ error: 'Access denied.' });
+      }
+      const scope = await getManagerScope(user.id);
+      const authorRole = scope.userRoleMap[review.employee_id] || 'employee';
+      const effectiveTeam = review.team_id || scope.userTeamMap[review.employee_id];
+      const allowed = authorRole === 'employee' && (review.manager_id === user.id || (effectiveTeam && scope.mgrTeamIds.has(effectiveTeam)));
+      if (!allowed) {
+        return res.status(403).json({ error: 'Access denied. You can only view quarterly reviews for employees in your team.' });
+      }
+    }
+
+    res.json(review);
+  } catch (err) {
+    console.error('Error fetching quarterly review by id:', err);
+    res.status(500).json({ error: 'Failed to load quarterly review.' });
+  }
 });
 
 app.post('/api/quarterly-reviews', authenticateToken, async (req, res) => {
@@ -1940,41 +2221,60 @@ app.put('/api/quarterly-reviews/:id/manager-review', authenticateToken, requireR
   const id = req.params.id;
   const { kpi_data, skill_matrix_data, manager_feedback, overall_score } = req.body;
 
-  if (usePg) {
-    const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
-    if (q.rows.length === 0) return res.status(404).json({ error: 'Quarterly review not found.' });
-    const current = q.rows[0];
-    
-    let selfReview = current.self_review_data;
-    if (typeof selfReview === 'string') selfReview = JSON.parse(selfReview);
-    if (manager_feedback) selfReview.managerFeedback = manager_feedback;
+  try {
+    let current = null;
+    if (usePg) {
+      const q = await pool.query('SELECT * FROM quarterly_reviews WHERE id = $1', [id]);
+      if (q.rows.length > 0) current = q.rows[0];
+    } else {
+      current = memQuarterlyReviews.find(r => r.id === id) || null;
+    }
 
-    await pool.query(
-      `UPDATE quarterly_reviews SET
-         manager_id = $1,
-         status = 'reviewed',
-         kpi_data = $2,
-         skill_matrix_data = $3,
-         self_review_data = $4,
-         overall_score = $5,
-         updated_at = NOW()
-       WHERE id = $6`,
-      [req.user.id, JSON.stringify(kpi_data || current.kpi_data), JSON.stringify(skill_matrix_data || current.skill_matrix_data), JSON.stringify(selfReview), overall_score || current.overall_score, id]
-    );
-  } else {
-    const review = memQuarterlyReviews.find(r => r.id === id);
-    if (!review) return res.status(404).json({ error: 'Quarterly review not found.' });
+    if (!current) return res.status(404).json({ error: 'Quarterly review not found.' });
 
-    review.manager_id = req.user.id;
-    review.status = 'reviewed';
-    if (kpi_data) review.kpi_data = kpi_data;
-    if (skill_matrix_data) review.skill_matrix_data = skill_matrix_data;
-    if (manager_feedback) review.self_review_data.managerFeedback = manager_feedback;
-    if (overall_score) review.overall_score = overall_score;
-    review.updated_at = new Date().toISOString();
+    // Strict isolation: a Manager can only evaluate employees in their own team(s) (never another manager)
+    if (req.user.role === 'manager') {
+      const scope = await getManagerScope(req.user.id);
+      const authorRole = scope.userRoleMap[current.employee_id] || 'employee';
+      const effectiveTeam = current.team_id || scope.userTeamMap[current.employee_id];
+      const allowed = authorRole === 'employee' && (current.manager_id === req.user.id || (effectiveTeam && scope.mgrTeamIds.has(effectiveTeam)));
+      if (!allowed) {
+        return res.status(403).json({ error: 'You can only evaluate quarterly reviews for employees in your own team.' });
+      }
+    }
+
+    if (usePg) {
+      let selfReview = current.self_review_data;
+      if (typeof selfReview === 'string') selfReview = JSON.parse(selfReview);
+      if (manager_feedback) selfReview.managerFeedback = manager_feedback;
+
+      await pool.query(
+        `UPDATE quarterly_reviews SET
+           manager_id = $1,
+           status = 'reviewed',
+           kpi_data = $2,
+           skill_matrix_data = $3,
+           self_review_data = $4,
+           overall_score = $5,
+           updated_at = NOW()
+         WHERE id = $6`,
+        [req.user.id, JSON.stringify(kpi_data || current.kpi_data), JSON.stringify(skill_matrix_data || current.skill_matrix_data), JSON.stringify(selfReview), overall_score || current.overall_score, id]
+      );
+    } else {
+      current.manager_id = req.user.id;
+      current.status = 'reviewed';
+      if (kpi_data) current.kpi_data = kpi_data;
+      if (skill_matrix_data) current.skill_matrix_data = skill_matrix_data;
+      if (manager_feedback) current.self_review_data.managerFeedback = manager_feedback;
+      if (overall_score) current.overall_score = overall_score;
+      current.updated_at = new Date().toISOString();
+    }
+
+    res.json({ message: 'Manager feedback and ratings saved successfully.' });
+  } catch (err) {
+    console.error('Manager review error:', err);
+    res.status(500).json({ error: 'Failed to save manager evaluation.' });
   }
-
-  res.json({ message: 'Manager feedback and ratings saved successfully.' });
 });
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2324,9 +2624,26 @@ app.delete('/api/roadmap-tasks/:taskId', authenticateToken, async (req, res) => 
   res.json({ message: 'Task deleted successfully.' });
 });
 
-// Fallback to index.html for SPA routing
+// Return JSON 404 for unknown API routes (never serve index.html for /api/*)
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// Fallback to index.html for SPA routing (never serve hidden/server files)
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
+});
+
+// Global Express error handler
+app.use((err, req, res, next) => {
+  console.error('Unhandled Express error:', err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Internal server error.' });
+});
+
+// Prevent unhandled promise rejections from silently crashing Node
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️ Unhandled Promise Rejection:', reason);
 });
 
 // Start Server
