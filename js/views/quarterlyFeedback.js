@@ -1355,63 +1355,298 @@ async function deleteCustomSkillTemplate(id) {
 // ═══════════════════════════════════════════════════════════════════════
 // MODAL POPUPS FOR VIEWING & MANAGER EVALUATION
 // ═══════════════════════════════════════════════════════════════════════
+let qrmModalState = {
+  rev: null,
+  selfData: {},
+  kpiData: [],
+  skillData: [],
+  activeTab: 'self', // 'self' | 'kpi' | 'skills' | 'all'
+  skillSearch: '',
+  skillCat: 'ALL',
+  trainingOnly: false
+};
+
 async function openReviewModal(reviewId) {
   try {
     const rev = await API.getQuarterlyReviewById(reviewId);
-    const selfData = typeof rev.self_review_data === 'string' ? JSON.parse(rev.self_review_data) : rev.self_review_data;
-    const kpiData = typeof rev.kpi_data === 'string' ? JSON.parse(rev.kpi_data) : rev.kpi_data;
-    const skillData = typeof rev.skill_matrix_data === 'string' ? JSON.parse(rev.skill_matrix_data) : rev.skill_matrix_data;
+    const selfData = (typeof rev.self_review_data === 'string' ? JSON.parse(rev.self_review_data) : rev.self_review_data) || {};
+    const kpiData = (typeof rev.kpi_data === 'string' ? JSON.parse(rev.kpi_data) : rev.kpi_data) || [];
+    const skillData = (typeof rev.skill_matrix_data === 'string' ? JSON.parse(rev.skill_matrix_data) : rev.skill_matrix_data) || [];
 
-    document.getElementById('modalTitle').textContent = `📄 Quarterly Review — ${rev.quarter} ${rev.year}`;
-    document.getElementById('modalSub').textContent = `Overall Score: ⭐ ${rev.overall_score || '4.5'} / 5.0 • Status: ${rev.status}`;
-    document.getElementById('modalBody').innerHTML = `
-      <div style="max-height:70vh;overflow-y:auto;padding-right:6px">
-        <h4 style="margin:0 0 8px 0;color:var(--a1)">1. Goals &amp; Improvements</h4>
-        <div style="background:var(--s2);padding:12px;border-radius:10px;font-size:12px;line-height:1.6" class="mb16">
-          <strong>Next Quarter Goals:</strong><br>${escapeHtml(selfData.goalsForNextQuarter || 'N/A')}<br><br>
-          <strong>Areas of Improvement:</strong><br>${escapeHtml(selfData.areasOfImprovement || 'N/A')}<br><br>
-          <strong>Suggestions:</strong><br>${escapeHtml(selfData.suggestions || 'N/A')}
-        </div>
+    qrmModalState = {
+      rev,
+      selfData,
+      kpiData,
+      skillData,
+      activeTab: 'self',
+      skillSearch: '',
+      skillCat: 'ALL',
+      trainingOnly: false
+    };
 
-        <h4 style="margin:0 0 8px 0;color:var(--a1)">2. KPI Self Ratings</h4>
-        <div class="mb16">
-          ${kpiData.map(k => `
-            <div style="margin-bottom:8px;padding:10px;background:var(--s1);border-radius:8px;border:1px solid var(--border);font-size:12px">
-              <div style="display:flex;justify-content:space-between;font-weight:700">
-                <span>${k.name}</span>
-                <span style="color:var(--a2)">⭐ ${k.selfRating} / 5</span>
-              </div>
-              <div style="font-size:11px;color:var(--t2);margin-top:4px"><em>Example:</em> ${escapeHtml(k.example || 'None')}</div>
-              ${k.managerRating > 0 ? `<div style="color:var(--a3);font-size:11px;margin-top:4px"><strong>Manager Score:</strong> ⭐ ${k.managerRating} / 5 — ${escapeHtml(k.managerComments)}</div>` : ''}
-            </div>
-          `).join('')}
-        </div>
+    const modalEl = document.getElementById('modal');
+    if (modalEl) modalEl.classList.add('modal-wide');
 
-        <h4 style="margin:0 0 8px 0;color:var(--a1)">3. Skill Matrix Proficiency</h4>
-        <div style="max-height:220px;overflow-y:auto">
-          <table class="data-table" style="font-size:11px">
-            <thead>
-              <tr style="background:var(--s2)"><th>Skill</th><th>Scope</th><th>Rating</th><th>Training</th></tr>
-            </thead>
-            <tbody>
-              ${skillData.map(s => `
-                <tr>
-                  <td style="font-weight:600">${s.skill}</td>
-                  <td><span class="badge-scope ${getScopeClass(s.scope)}">${s.scope || 'General'}</span></td>
-                  <td>⭐ ${s.selfRating}</td>
-                  <td>${s.trainingRequired==='YES'?'<span style="color:var(--a4);font-weight:700">YES</span>':'NO'}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
+    const emp = allUsers.find(u => u.id === rev.employee_id) || {};
+    document.getElementById('modalTitle').textContent = `📄 Full Quarterly Review — ${rev.quarter} ${rev.year}`;
+    document.getElementById('modalSub').textContent = `${emp.full_name || 'Employee'} • Overall Score: ⭐ ${rev.overall_score || '0.0'} / 5.0 • Status: ${rev.status}`;
 
+    renderReviewModalBody();
     openModal();
   } catch (err) {
-    toast(err.message, 'error');
+    toast(err.message, 'err');
   }
+}
+
+function switchQrmTab(tab) {
+  qrmModalState.activeTab = tab;
+  renderReviewModalBody();
+}
+
+function buildQrmSelfReviewHtml(selfData) {
+  const months = Array.isArray(selfData.months) ? selfData.months : [];
+  return `
+    ${months.length ? `
+      <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px">📅 Monthly Targets, Contributions &amp; Top Highlights</div>
+      <div class="qrm-month-grid">
+        ${months.map((m, idx) => {
+          const targets = (m.targets || []).filter(t => String(t || '').trim() !== '');
+          const contribs = (m.contributions || []).filter(c => String(c || '').trim() !== '');
+          const tc = m.topContribution || {};
+          return `
+            <div class="qrm-month-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid var(--border)">
+                <strong style="color:var(--text);font-size:13px">📅 ${escapeHtml(m.month || ('Month ' + (idx + 1)))}</strong>
+                <span class="badge badge-manager-role" style="font-size:10px">Month ${idx + 1}</span>
+              </div>
+
+              <div>
+                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--a1);margin-bottom:5px">🎯 Planned Targets</div>
+                ${targets.length
+                  ? `<ul style="margin:0;padding-left:16px;color:var(--text);font-size:12px;line-height:1.55">${targets.map(t => `<li style="margin-bottom:3px">${escapeHtml(t)}</li>`).join('')}</ul>`
+                  : `<div style="color:var(--t3);font-style:italic;font-size:11px">No targets entered</div>`}
+              </div>
+
+              <div>
+                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--a3);margin-bottom:5px">⚡ Work Contribution</div>
+                ${contribs.length
+                  ? `<ul style="margin:0;padding-left:16px;color:var(--text);font-size:12px;line-height:1.55">${contribs.map(c => `<li style="margin-bottom:3px">${escapeHtml(c)}</li>`).join('')}</ul>`
+                  : `<div style="color:var(--t3);font-style:italic;font-size:11px">No contributions entered</div>`}
+              </div>
+
+              <div style="background:var(--s2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:11px;line-height:1.55;margin-top:auto">
+                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--super);margin-bottom:6px">🏆 Top Contribution</div>
+                <div style="margin-bottom:4px"><strong style="color:var(--t2)">Target vs Result:</strong> <span style="color:var(--text);white-space:pre-line">${escapeHtml(tc.targetResult || '—')}</span></div>
+                <div style="margin-bottom:4px"><strong style="color:var(--t2)">Good Practice:</strong> <span style="color:var(--text)">${escapeHtml(tc.goodPractice || '—')}</span></div>
+                <div><strong style="color:var(--t2)">Lesson Learnt:</strong> <span style="color:var(--text)">${escapeHtml(tc.lessonLearnt || '—')}</span></div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : ''}
+
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px">🎯 Strategic Summary &amp; Reflections</div>
+    <div class="qrm-goals-grid">
+      <div style="background:var(--s2);padding:14px;border-radius:12px;border:1px solid var(--border);border-top:3px solid var(--a1);font-size:12px;line-height:1.6;overflow-wrap:anywhere">
+        <div style="font-weight:700;color:var(--a1);margin-bottom:6px">🎯 Next Quarter Goals</div>
+        <div style="white-space:pre-line;color:var(--text)">${escapeHtml(selfData.goalsForNextQuarter || 'Not provided')}</div>
+      </div>
+      <div style="background:var(--s2);padding:14px;border-radius:12px;border:1px solid var(--border);border-top:3px solid var(--a2);font-size:12px;line-height:1.6;overflow-wrap:anywhere">
+        <div style="font-weight:700;color:var(--a2);margin-bottom:6px">📈 Areas of Improvement</div>
+        <div style="white-space:pre-line;color:var(--text)">${escapeHtml(selfData.areasOfImprovement || 'Not provided')}</div>
+      </div>
+      <div style="background:var(--s2);padding:14px;border-radius:12px;border:1px solid var(--border);border-top:3px solid var(--a3);font-size:12px;line-height:1.6;overflow-wrap:anywhere">
+        <div style="font-weight:700;color:var(--a3);margin-bottom:6px">💡 Suggestions</div>
+        <div style="white-space:pre-line;color:var(--text)">${escapeHtml(selfData.suggestions || 'Not provided')}</div>
+      </div>
+    </div>
+
+    ${selfData.managerFeedback ? `
+      <div style="background:rgba(79,70,229,.07);border:1px solid rgba(79,70,229,.25);border-radius:12px;padding:14px 16px;margin-bottom:18px;font-size:12px;line-height:1.6">
+        <div style="font-weight:700;color:var(--a1);margin-bottom:4px">🗣️ Manager's Feedback &amp; Direction</div>
+        <div style="white-space:pre-line;color:var(--text)">${escapeHtml(selfData.managerFeedback)}</div>
+      </div>
+    ` : ''}
+  `;
+}
+
+function buildQrmKpiHtml(kpiData) {
+  return `
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px">⭐ KPI Self-Assessment (${kpiData.length} Pillars)</div>
+    <div class="qrm-kpi-grid">
+      ${kpiData.map((k, idx) => {
+        const sr = Number(k.selfRating || 0);
+        const pct = Math.min(100, Math.round((sr / 5) * 100));
+        return `
+          <div class="qrm-kpi-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+              <div style="font-weight:700;font-size:13px;color:var(--text)">
+                <span class="badge badge-admin" style="font-size:10px;margin-right:6px">KPI ${idx + 1}</span>
+                ${escapeHtml(k.name)}
+              </div>
+              <span style="font-weight:800;font-size:13px;color:var(--a2);white-space:nowrap">⭐ ${sr} / 5</span>
+            </div>
+            <div style="height:6px;background:var(--s2);border-radius:4px;overflow:hidden;margin-bottom:10px">
+              <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,var(--a1),var(--a2));border-radius:4px"></div>
+            </div>
+            <div style="font-size:12px;color:var(--t2);line-height:1.55;margin-bottom:6px">
+              <strong style="color:var(--text)">Work Example:</strong> <span style="white-space:pre-line">${escapeHtml(k.example || 'None')}</span>
+            </div>
+            <div style="font-size:12px;color:var(--t2);line-height:1.55">
+              <strong style="color:var(--text)">Challenges &amp; Lessons:</strong> <span style="white-space:pre-line">${escapeHtml(k.challenges || 'None')}</span>
+            </div>
+            ${k.managerRating > 0 ? `
+              <div style="margin-top:10px;padding:8px 10px;background:rgba(5,150,105,.08);border:1px solid rgba(5,150,105,.22);border-radius:8px;font-size:11px;color:var(--a3)">
+                <strong>Manager Evaluation:</strong> ⭐ ${k.managerRating} / 5${k.managerComments ? ' — ' + escapeHtml(k.managerComments) : ''}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function buildQrmSkillMatrixHtml(skillData) {
+  const categories = Array.from(new Set(skillData.map(s => s.category || 'General')));
+  const filtered = skillData.filter(s => {
+    const matchCat = qrmModalState.skillCat === 'ALL' || (s.category || 'General') === qrmModalState.skillCat;
+    const matchTrain = !qrmModalState.trainingOnly || s.trainingRequired === 'YES';
+    const q = qrmModalState.skillSearch.trim().toLowerCase();
+    const matchQ = !q || (s.skill || '').toLowerCase().includes(q) || (s.category || '').toLowerCase().includes(q) || (s.scope || '').toLowerCase().includes(q) || (s.comments || '').toLowerCase().includes(q);
+    return matchCat && matchTrain && matchQ;
+  });
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+      <div style="font-size:13px;font-weight:700;color:var(--text)">🧠 Skill Matrix Proficiency (${filtered.length} of ${skillData.length} skills)</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="text" class="form-input" style="padding:5px 10px;font-size:12px;width:200px"
+          placeholder="🔍 Search skill, scope, comment…" value="${escapeHtml(qrmModalState.skillSearch)}"
+          oninput="qrmModalState.skillSearch=this.value;renderReviewModalBody()">
+        <select class="form-input" style="padding:5px 10px;font-size:12px;width:auto"
+          onchange="qrmModalState.skillCat=this.value;renderReviewModalBody()">
+          <option value="ALL" ${qrmModalState.skillCat==='ALL'?'selected':''}>All Categories</option>
+          ${categories.map(c => `<option value="${escapeHtml(c)}" ${qrmModalState.skillCat===c?'selected':''}>${escapeHtml(c)}</option>`).join('')}
+        </select>
+        <button type="button" class="btn btn-sm ${qrmModalState.trainingOnly ? 'btn-danger' : 'btn-ghost'}"
+          onclick="qrmModalState.trainingOnly=!qrmModalState.trainingOnly;renderReviewModalBody()">
+          ${qrmModalState.trainingOnly ? '⚠️ Training Needed Only ✓' : '⚠️ Training Only'}
+        </button>
+      </div>
+    </div>
+    <div class="table-wrap" style="border:1px solid var(--border);border-radius:12px">
+      <table class="data-table" style="font-size:12px">
+        <thead>
+          <tr style="background:var(--s2)">
+            <th style="width:200px">Skill</th>
+            <th style="width:120px">Category</th>
+            <th style="width:160px">Scope</th>
+            <th style="width:95px;text-align:center">Rating</th>
+            <th>Comments</th>
+            <th style="width:105px;text-align:center">Training</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${filtered.length ? filtered.map(s => `
+            <tr>
+              <td style="font-weight:600;color:var(--text)">${escapeHtml(s.skill)}</td>
+              <td><span class="badge badge-admin" style="font-size:10px">${escapeHtml(s.category || 'General')}</span></td>
+              <td><span class="badge-scope ${getScopeClass(s.scope)}">${escapeHtml(s.scope || 'General')}</span></td>
+              <td style="text-align:center;font-weight:700;color:var(--a2)">⭐ ${s.selfRating || 0}</td>
+              <td style="color:var(--t2);overflow-wrap:anywhere">${escapeHtml(s.comments || '—')}</td>
+              <td style="text-align:center">${s.trainingRequired==='YES'?'<span class="badge" style="background:rgba(225,29,72,.12);color:var(--a4);font-weight:700">YES ⚠️</span>':'<span style="color:var(--t3)">No</span>'}</td>
+            </tr>
+          `).join('') : `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--t3)">No skills match your filter</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderReviewModalBody() {
+  const { rev, selfData, kpiData, skillData, activeTab } = qrmModalState;
+  if (!rev) return;
+
+  const emp = allUsers.find(u => u.id === rev.employee_id) || {};
+  const team = allTeams.find(t => t.id === (rev.team_id || emp.team_id)) || {};
+  const locked = rev.is_locked !== undefined ? Boolean(rev.is_locked) : (rev.status !== 'draft' && rev.status !== 'unlocked');
+
+  const kpiAvg = kpiData.length
+    ? (kpiData.reduce((a, k) => a + Number(k.selfRating || 0), 0) / kpiData.length).toFixed(1)
+    : '0.0';
+  const skillAvg = skillData.length
+    ? (skillData.reduce((a, s) => a + Number(s.selfRating || 0), 0) / skillData.length).toFixed(1)
+    : '0.0';
+  const trainingCount = skillData.filter(s => s.trainingRequired === 'YES').length;
+
+  let sectionHtml = '';
+  if (activeTab === 'self') sectionHtml = buildQrmSelfReviewHtml(selfData);
+  else if (activeTab === 'kpi') sectionHtml = buildQrmKpiHtml(kpiData);
+  else if (activeTab === 'skills') sectionHtml = buildQrmSkillMatrixHtml(skillData);
+  else {
+    sectionHtml = `
+      ${buildQrmSelfReviewHtml(selfData)}
+      <hr style="border:none;border-top:1px solid var(--border);margin:22px 0">
+      ${buildQrmKpiHtml(kpiData)}
+      <hr style="border:none;border-top:1px solid var(--border);margin:22px 0">
+      ${buildQrmSkillMatrixHtml(skillData)}
+    `;
+  }
+
+  document.getElementById('modalBody').innerHTML = `
+    <!-- EMPLOYEE HEADER BAR -->
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;background:var(--s2);border:1px solid var(--border);border-radius:14px;padding:14px 18px;margin-bottom:16px">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="avatar" style="width:42px;height:42px;font-size:14px">${avatarInitials(emp.full_name || 'U')}</div>
+        <div>
+          <div style="font-weight:700;color:var(--text);font-size:15px">${escapeHtml(emp.full_name || rev.employee_id)}</div>
+          <div style="color:var(--t3);font-size:12px">${escapeHtml(emp.email || '')}${emp.department ? ' &bull; ' + escapeHtml(emp.department) : ''}${team.name ? ' &bull; ' + escapeHtml(team.name) : ''}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        ${emp.role ? `<span class="badge badge-${emp.role}">${roleLabel(emp.role)}</span>` : ''}
+        <span class="badge" style="background:${locked ? 'rgba(220,38,38,.12)' : 'rgba(5,150,105,.12)'};color:${locked ? 'var(--a4)' : 'var(--a3)'}">${locked ? '🔒 Locked' : '🔓 Unlocked'}</span>
+        <span style="color:var(--t3);font-size:11px;font-weight:600">Submitted: ${rev.updated_at ? new Date(rev.updated_at).toLocaleDateString() : new Date(rev.created_at).toLocaleDateString()}</span>
+      </div>
+    </div>
+
+    <!-- SCORE SUMMARY STRIP -->
+    <div class="qrm-summary-grid">
+      <div class="qrm-metric-box">
+        <span class="qrm-metric-label">Overall Score</span>
+        <span class="qrm-metric-val" style="color:var(--a1)">⭐ ${rev.overall_score || '0.0'} <span style="font-size:12px;color:var(--t3);font-weight:600">/ 5.0</span></span>
+      </div>
+      <div class="qrm-metric-box">
+        <span class="qrm-metric-label">KPI Average</span>
+        <span class="qrm-metric-val" style="color:var(--a2)">${kpiAvg} <span style="font-size:12px;color:var(--t3);font-weight:600">/ 5.0</span></span>
+      </div>
+      <div class="qrm-metric-box">
+        <span class="qrm-metric-label">Skill Matrix Avg</span>
+        <span class="qrm-metric-val" style="color:var(--a3)">${skillAvg} <span style="font-size:12px;color:var(--t3);font-weight:600">/ 5.0</span></span>
+      </div>
+      <div class="qrm-metric-box">
+        <span class="qrm-metric-label">Training Needed</span>
+        <span class="qrm-metric-val" style="color:${trainingCount > 0 ? 'var(--a4)' : 'var(--text)'}">${trainingCount} <span style="font-size:12px;color:var(--t3);font-weight:600">skills</span></span>
+      </div>
+    </div>
+
+    <!-- SCALABLE SECTION TABS -->
+    <div class="qrm-tabs">
+      <button type="button" class="qrm-tab ${activeTab==='self'?'active':''}" onclick="switchQrmTab('self')">📋 1. Self Review Sheet</button>
+      <button type="button" class="qrm-tab ${activeTab==='kpi'?'active':''}" onclick="switchQrmTab('kpi')">⭐ 2. KPI Assessment (${kpiData.length})</button>
+      <button type="button" class="qrm-tab ${activeTab==='skills'?'active':''}" onclick="switchQrmTab('skills')">🧠 3. Skill Matrix (${skillData.length})</button>
+      <button type="button" class="qrm-tab ${activeTab==='all'?'active':''}" onclick="switchQrmTab('all')">📄 View All</button>
+    </div>
+
+    <!-- ACTIVE SECTION CONTENT -->
+    <div>${sectionHtml}</div>
+
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px;padding-top:14px;border-top:1px solid var(--border)">
+      <button class="btn btn-ghost" onclick="closeModal()">Close</button>
+    </div>
+  `;
 }
 
 async function openManagerReviewModal(reviewId) {

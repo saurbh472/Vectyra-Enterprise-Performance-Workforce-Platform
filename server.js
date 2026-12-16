@@ -58,6 +58,14 @@ let memTeams = [
 
 let memProfiles = [];
 let memFeedback = [];
+let memFeedbackSettings = {
+  id: 'global',
+  forms_enabled: false,
+  active_year: new Date().getFullYear(),
+  updated_by: null,
+  updated_at: new Date().toISOString()
+};
+let memFeedbackOverrides = [];
 let memCycles = [
   { id: 'c1', title: 'Q3 2026 Performance Review', start_date: '2026-07-01', end_date: '2026-09-30', status: 'active', created_at: new Date().toISOString() },
   { id: 'c2', title: 'H1 2026 Annual Assessment', start_date: '2026-01-01', end_date: '2026-06-30', status: 'completed', created_at: new Date().toISOString() }
@@ -431,7 +439,37 @@ async function createPgTables() {
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS feedback_settings (
+        id VARCHAR(50) PRIMARY KEY,
+        forms_enabled BOOLEAN DEFAULT FALSE,
+        active_year INTEGER NOT NULL DEFAULT 2026,
+        updated_by VARCHAR(50),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS feedback_user_overrides (
+        id VARCHAR(120) PRIMARY KEY,
+        user_id VARCHAR(50) REFERENCES profiles(id) ON DELETE CASCADE,
+        year INTEGER NOT NULL,
+        feedback_type VARCHAR(30) NOT NULL DEFAULT 'all',
+        is_unlocked BOOLEAN DEFAULT TRUE,
+        unlocked_by VARCHAR(50),
+        reason TEXT,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id, year, feedback_type)
+      );
     `);
+
+    // Ensure default global feedback settings row exists
+    try {
+      await pool.query(
+        `INSERT INTO feedback_settings (id, forms_enabled, active_year, updated_at)
+         VALUES ('global', FALSE, $1, NOW())
+         ON CONFLICT (id) DO NOTHING`,
+        [new Date().getFullYear()]
+      );
+    } catch (e) {}
 
     // Add scope column if not present in existing PG table
     try {
@@ -778,6 +816,53 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
   res.json({ message: 'User profile updated successfully.' });
 });
 
+// 5B. RESET USER PASSWORD TO "admin" (SUPER ADMIN & HR/ADMIN ONLY)
+app.put('/api/users/:id/reset-password', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const targetId = req.params.id;
+  const DEFAULT_RESET_PASSWORD = 'admin';
+
+  try {
+    if (usePg) {
+      const q = await pool.query('SELECT id, full_name, email, role FROM profiles WHERE id = $1', [targetId]);
+      if (q.rows.length === 0) {
+        return res.status(404).json({ error: 'User account not found.' });
+      }
+      const target = q.rows[0];
+      if (target.role === 'super_admin' && req.user.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Only a Super Admin can reset a Super Admin password.' });
+      }
+
+      const hashedPassword = await bcrypt.hash(DEFAULT_RESET_PASSWORD, 10);
+      await pool.query(
+        'UPDATE profiles SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+        [hashedPassword, targetId]
+      );
+      return res.json({
+        message: `Password for ${target.full_name} has been reset to "${DEFAULT_RESET_PASSWORD}".`,
+        temporary_password: DEFAULT_RESET_PASSWORD
+      });
+    } else {
+      const target = memProfiles.find(p => p.id === targetId);
+      if (!target) {
+        return res.status(404).json({ error: 'User account not found.' });
+      }
+      if (target.role === 'super_admin' && req.user.role !== 'super_admin') {
+        return res.status(403).json({ error: 'Only a Super Admin can reset a Super Admin password.' });
+      }
+
+      target.password_hash = await bcrypt.hash(DEFAULT_RESET_PASSWORD, 10);
+      target.updated_at = new Date().toISOString();
+      return res.json({
+        message: `Password for ${target.full_name} has been reset to "${DEFAULT_RESET_PASSWORD}".`,
+        temporary_password: DEFAULT_RESET_PASSWORD
+      });
+    }
+  } catch (err) {
+    console.error('Admin password reset error:', err);
+    res.status(500).json({ error: 'Failed to reset user password.' });
+  }
+});
+
 // 6. DELETE USER ACCOUNT (SUPER ADMIN ONLY)
 app.delete('/api/users/:id', authenticateToken, requireRoles('super_admin'), async (req, res) => {
   const targetId = req.params.id;
@@ -842,6 +927,51 @@ app.post('/api/teams', authenticateToken, requireRoles('super_admin', 'admin'), 
   res.status(201).json({ id, name, department, manager_id });
 });
 
+app.put('/api/teams/:id', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const id = req.params.id;
+  const { name, department, manager_id } = req.body;
+  try {
+    if (usePg) {
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      if (name !== undefined) { fields.push(`name = $${idx++}`); values.push(name); }
+      if (department !== undefined) { fields.push(`department = $${idx++}`); values.push(department || null); }
+      if (manager_id !== undefined) { fields.push(`manager_id = $${idx++}`); values.push(manager_id || null); }
+      if (fields.length > 0) {
+        values.push(id);
+        await pool.query(`UPDATE teams SET ${fields.join(', ')} WHERE id = $${idx}`, values);
+      }
+    } else {
+      const t = memTeams.find(x => x.id === id);
+      if (t) {
+        if (name !== undefined) t.name = name;
+        if (department !== undefined) t.department = department || null;
+        if (manager_id !== undefined) t.manager_id = manager_id || null;
+      }
+    }
+    res.json({ message: 'Team updated successfully.' });
+  } catch (err) {
+    console.error('Update team error:', err);
+    res.status(500).json({ error: 'Failed to update team.' });
+  }
+});
+
+app.delete('/api/teams/:id', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const id = req.params.id;
+  try {
+    if (usePg) {
+      await pool.query('DELETE FROM teams WHERE id = $1', [id]);
+    } else {
+      memTeams = memTeams.filter(x => x.id !== id);
+    }
+    res.json({ message: 'Team deleted successfully.' });
+  } catch (err) {
+    console.error('Delete team error:', err);
+    res.status(500).json({ error: 'Failed to delete team.' });
+  }
+});
+
 // 9. REVIEW CYCLES
 app.get('/api/cycles', authenticateToken, async (req, res) => {
   if (usePg) {
@@ -871,11 +1001,20 @@ app.post('/api/cycles', authenticateToken, requireRoles('super_admin', 'admin'),
 // 10. FEEDBACK
 app.get('/api/feedback', authenticateToken, async (req, res) => {
   const user = req.user;
+  const mineOnly = req.query.mine === 'true';
 
   if (usePg) {
+    if (mineOnly) {
+      const q = await pool.query(
+        `SELECT * FROM feedback WHERE giver_id = $1 ORDER BY created_at DESC`,
+        [user.id]
+      );
+      return res.json(q.rows);
+    }
+
     if (user.role === 'super_admin') {
-      // Superadmin sees each and every feedback EXCEPT the ones where receiver is Superadmin
-      // Note: Feedback for HR (admin) IS directed and viewable to Superadmin only
+      // Super Admin sees all feedback (including HR & Culture and Manager feedback)
+      // EXCEPT feedback directed to a Super Admin (routed strictly to HR)
       const q = await pool.query(
         `SELECT f.* FROM feedback f
          LEFT JOIN profiles p ON f.receiver_id = p.id
@@ -887,20 +1026,34 @@ app.get('/api/feedback', authenticateToken, async (req, res) => {
     }
 
     if (user.role === 'admin') {
-      // HR/Admin sees each and every feedback EXCEPT the ones where receiver is HR/Admin
-      // Note: Feedback for Superadmin IS directed and viewable to HR only
+      // HR sees all feedback (including Manager feedback & feedback for Super Admin)
+      // EXCEPT: (1) HR & Culture (feedback_type = 'hr') is Super Admin ONLY
+      //         (2) Feedback directed to HR/Admin is Super Admin ONLY
       const q = await pool.query(
         `SELECT f.* FROM feedback f
          LEFT JOIN profiles p ON f.receiver_id = p.id
-         WHERE (p.role != 'admin' AND f.receiver_id != $1) OR (p.id IS NULL AND f.receiver_id != $1)
+         WHERE f.feedback_type != 'hr'
+           AND ((p.role != 'admin' AND f.receiver_id != $1) OR (p.id IS NULL AND f.receiver_id != $1))
          ORDER BY f.created_at DESC`,
         [user.id]
       );
       return res.json(q.rows);
     }
 
-    // Managers / Team Leads / Employees: can rate for themselves & peers, but ratings for all/others are not viewable to them.
-    // They can only view their own submitted feedback.
+    if (user.role === 'manager') {
+      // Manager sees ONLY Self Assessment ('self'), Cross Functional ('360'), and Peer Review ('peer')
+      // Manager CANNOT see 'manager' feedback, 'hr' (HR & Culture), or 'exit', nor feedback for HR/SuperAdmin
+      const q = await pool.query(
+        `SELECT f.* FROM feedback f
+         LEFT JOIN profiles p ON f.receiver_id = p.id
+         WHERE f.feedback_type IN ('self', '360', 'peer')
+           AND COALESCE(p.role, 'employee') NOT IN ('super_admin', 'admin')
+         ORDER BY f.created_at DESC`
+      );
+      return res.json(q.rows);
+    }
+
+    // Employees: only their own submitted feedback
     const q = await pool.query(
       `SELECT * FROM feedback WHERE giver_id = $1 ORDER BY created_at DESC`,
       [user.id]
@@ -908,13 +1061,16 @@ app.get('/api/feedback', authenticateToken, async (req, res) => {
     return res.json(q.rows);
   } else {
     // In-memory fallback
+    if (mineOnly) {
+      return res.json(memFeedback.filter(f => f.giver_id === user.id));
+    }
+
     const getProfileRole = (profileId) => {
       const p = memProfiles.find(x => x.id === profileId);
       return p ? p.role : null;
     };
 
     if (user.role === 'super_admin') {
-      // Superadmin sees all feedback EXCEPT feedback for Superadmin
       const filtered = memFeedback.filter(f => {
         const receiverRole = getProfileRole(f.receiver_id);
         return f.receiver_id !== user.id && receiverRole !== 'super_admin';
@@ -923,51 +1079,458 @@ app.get('/api/feedback', authenticateToken, async (req, res) => {
     }
 
     if (user.role === 'admin') {
-      // HR sees all feedback EXCEPT feedback for HR (directed to Superadmin only); sees feedback for Superadmin
       const filtered = memFeedback.filter(f => {
         const receiverRole = getProfileRole(f.receiver_id);
-        return f.receiver_id !== user.id && receiverRole !== 'admin';
+        return f.feedback_type !== 'hr' && f.receiver_id !== user.id && receiverRole !== 'admin';
       });
       return res.json(filtered);
     }
 
-    // Managers / Employees: only their own submitted feedback
+    if (user.role === 'manager') {
+      const filtered = memFeedback.filter(f => {
+        const receiverRole = getProfileRole(f.receiver_id) || 'employee';
+        return ['self', '360', 'peer'].includes(f.feedback_type) && !['super_admin', 'admin'].includes(receiverRole);
+      });
+      return res.json(filtered);
+    }
+
     const ownFeedback = memFeedback.filter(f => f.giver_id === user.id);
     return res.json(ownFeedback);
   }
 });
 
+// 10B. ANNUAL FEEDBACK LOCK & HR / SUPER ADMIN CONTROLS
+const FEEDBACK_FORM_TYPES = ['manager', 'peer', 'hr', 'self', '360', 'exit'];
+const MULTI_RECEIVER_FEEDBACK_TYPES = ['peer']; // Peer Review allows 1 submission per colleague per year
+
+async function getFeedbackSettings() {
+  const defaultYear = new Date().getFullYear();
+  if (usePg) {
+    const q = await pool.query("SELECT * FROM feedback_settings WHERE id = 'global'");
+    if (q.rows.length > 0) {
+      return {
+        id: 'global',
+        forms_enabled: Boolean(q.rows[0].forms_enabled),
+        active_year: parseInt(q.rows[0].active_year, 10) || defaultYear,
+        updated_by: q.rows[0].updated_by || null,
+        updated_at: q.rows[0].updated_at
+      };
+    }
+    return { id: 'global', forms_enabled: false, active_year: defaultYear, updated_by: null, updated_at: new Date().toISOString() };
+  }
+  return memFeedbackSettings;
+}
+
+async function getUserFeedbackAccess(userId, settings) {
+  const activeYear = settings.active_year;
+  let userSubmissions = [];
+  let userOverrides = [];
+
+  if (usePg) {
+    const subQ = await pool.query(
+      `SELECT id, feedback_type, receiver_id, created_at FROM feedback
+       WHERE giver_id = $1 AND EXTRACT(YEAR FROM created_at) = $2
+       ORDER BY created_at DESC`,
+      [userId, activeYear]
+    );
+    userSubmissions = subQ.rows;
+
+    const ovQ = await pool.query(
+      `SELECT * FROM feedback_user_overrides
+       WHERE user_id = $1 AND year = $2 AND is_unlocked = TRUE`,
+      [userId, activeYear]
+    );
+    userOverrides = ovQ.rows;
+  } else {
+    userSubmissions = memFeedback.filter(
+      f => f.giver_id === userId && new Date(f.created_at).getFullYear() === activeYear
+    );
+    userOverrides = memFeedbackOverrides.filter(
+      o => o.user_id === userId && parseInt(o.year, 10) === activeYear && o.is_unlocked === true
+    );
+  }
+
+  const allOverride = userOverrides.find(o => o.feedback_type === 'all') || null;
+  const typeStatus = {};
+
+  for (const t of FEEDBACK_FORM_TYPES) {
+    const subsForType = userSubmissions.filter(s => s.feedback_type === t);
+    const latestSub = subsForType[0] || null;
+    const specificOverride = userOverrides.find(o => o.feedback_type === t) || null;
+    const effectiveOverride = specificOverride || allOverride;
+    const ovTime = effectiveOverride ? new Date(effectiveOverride.updated_at).getTime() : 0;
+
+    if (MULTI_RECEIVER_FEEDBACK_TYPES.includes(t)) {
+      // Multi-person type (Peer Review): open whenever global is enabled OR user has an override.
+      // Locked per-receiver (1 submission per colleague per year) unless unlocked after that submission.
+      const lockedReceivers = [];
+      const unlockedReceiverSubs = {};
+
+      for (const s of subsForType) {
+        const sTime = new Date(s.created_at).getTime();
+        const isUnlockedForSub = Boolean(effectiveOverride && ovTime > sTime);
+        if (isUnlockedForSub) {
+          if (!unlockedReceiverSubs[s.receiver_id]) unlockedReceiverSubs[s.receiver_id] = s.id;
+        } else {
+          if (!lockedReceivers.includes(s.receiver_id)) lockedReceivers.push(s.receiver_id);
+        }
+      }
+
+      const canSubmit = Boolean(settings.forms_enabled || effectiveOverride);
+      const unlockedByAdmin = Boolean(effectiveOverride);
+      const reason = canSubmit
+        ? `Open for ${activeYear} — you can submit Peer Reviews for multiple colleagues (1 per person per year).`
+        : `Feedback forms for ${activeYear} are currently disabled by HR / Super Admin.`;
+
+      typeStatus[t] = {
+        can_submit: canSubmit,
+        multi_receiver: true,
+        submitted: subsForType.length > 0,
+        submitted_count: subsForType.length,
+        locked_receivers: lockedReceivers,
+        unlocked_receiver_subs: unlockedReceiverSubs,
+        submission_id: latestSub ? latestSub.id : null,
+        submitted_at: latestSub ? latestSub.created_at : null,
+        unlocked: unlockedByAdmin,
+        locked: !canSubmit,
+        reason
+      };
+      continue;
+    }
+
+    const subTime = latestSub ? new Date(latestSub.created_at).getTime() : 0;
+
+    // An unlock override is active for this type if it was granted AFTER the latest submission (or user hasn't submitted yet)
+    const unlockedByAdmin = Boolean(effectiveOverride && (!latestSub || ovTime > subTime));
+    const alreadySubmittedLocked = Boolean(latestSub && !unlockedByAdmin);
+
+    let canSubmit = false;
+    let reason = '';
+
+    if (unlockedByAdmin) {
+      canSubmit = true;
+      reason = latestSub
+        ? `Unlocked by HR / Super Admin for ${activeYear} resubmission.`
+        : `Enabled by HR / Super Admin for ${activeYear}.`;
+    } else if (alreadySubmittedLocked) {
+      canSubmit = false;
+      reason = `Already submitted for ${activeYear}. Each feedback form can only be submitted once per year.`;
+    } else if (!settings.forms_enabled) {
+      canSubmit = false;
+      reason = `Feedback forms for ${activeYear} are currently disabled by HR / Super Admin.`;
+    } else {
+      canSubmit = true;
+      reason = `Open for ${activeYear} submission (1 time per year).`;
+    }
+
+    typeStatus[t] = {
+      can_submit: canSubmit,
+      submitted: Boolean(latestSub),
+      submission_id: latestSub ? latestSub.id : null,
+      submitted_at: latestSub ? latestSub.created_at : null,
+      unlocked: unlockedByAdmin,
+      locked: !canSubmit,
+      reason
+    };
+  }
+
+  return {
+    forms_enabled: settings.forms_enabled,
+    active_year: activeYear,
+    updated_at: settings.updated_at,
+    type_status: typeStatus
+  };
+}
+
+// GET /api/feedback/controls (current user's lock status; HR & Super Admin also get all active user overrides)
+app.get('/api/feedback/controls', authenticateToken, async (req, res) => {
+  try {
+    const settings = await getFeedbackSettings();
+    const myAccess = await getUserFeedbackAccess(req.user.id, settings);
+
+    let overrides = [];
+    if (['super_admin', 'admin'].includes(req.user.role)) {
+      if (usePg) {
+        const ovQ = await pool.query(
+          `SELECT * FROM feedback_user_overrides WHERE year = $1 AND is_unlocked = TRUE ORDER BY updated_at DESC`,
+          [settings.active_year]
+        );
+        overrides = ovQ.rows;
+      } else {
+        overrides = memFeedbackOverrides.filter(
+          o => parseInt(o.year, 10) === settings.active_year && o.is_unlocked === true
+        );
+      }
+    }
+
+    res.json({
+      ...myAccess,
+      overrides
+    });
+  } catch (err) {
+    console.error('Error fetching feedback controls:', err);
+    res.status(500).json({ error: 'Failed to load feedback controls.' });
+  }
+});
+
+// PUT /api/feedback/controls/global (HR & Super Admin only — enable/disable all forms for everyone)
+app.put('/api/feedback/controls/global', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const { forms_enabled, active_year } = req.body;
+  if (typeof forms_enabled !== 'boolean') {
+    return res.status(400).json({ error: 'forms_enabled (boolean) is required.' });
+  }
+  const yearInt = parseInt(active_year || new Date().getFullYear(), 10);
+
+  try {
+    if (usePg) {
+      await pool.query(
+        `INSERT INTO feedback_settings (id, forms_enabled, active_year, updated_by, updated_at)
+         VALUES ('global', $1, $2, $3, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           forms_enabled = EXCLUDED.forms_enabled,
+           active_year = EXCLUDED.active_year,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [forms_enabled, yearInt, req.user.id]
+      );
+    } else {
+      memFeedbackSettings = {
+        id: 'global',
+        forms_enabled,
+        active_year: yearInt,
+        updated_by: req.user.id,
+        updated_at: new Date().toISOString()
+      };
+    }
+
+    res.json({
+      message: forms_enabled
+        ? `Feedback forms enabled for all users for ${yearInt}.`
+        : `Feedback forms disabled/locked for all users for ${yearInt}.`,
+      forms_enabled,
+      active_year: yearInt
+    });
+  } catch (err) {
+    console.error('Error updating global feedback controls:', err);
+    res.status(500).json({ error: 'Failed to update global feedback controls.' });
+  }
+});
+
+// PUT /api/feedback/controls/user (HR & Super Admin only — unlock/enable or lock a particular user)
+app.put('/api/feedback/controls/user', authenticateToken, requireRoles('super_admin', 'admin'), async (req, res) => {
+  const { user_id, feedback_type, is_unlocked, year, reason } = req.body;
+  if (!user_id || typeof is_unlocked !== 'boolean') {
+    return res.status(400).json({ error: 'user_id and is_unlocked (boolean) are required.' });
+  }
+
+  const settings = await getFeedbackSettings();
+  const targetYear = parseInt(year || settings.active_year, 10);
+  const fType = feedback_type || 'all';
+  const overrideId = `${user_id}_${targetYear}_${fType}`;
+
+  try {
+    if (usePg) {
+      await pool.query(
+        `INSERT INTO feedback_user_overrides (id, user_id, year, feedback_type, is_unlocked, unlocked_by, reason, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+         ON CONFLICT (user_id, year, feedback_type) DO UPDATE SET
+           is_unlocked = EXCLUDED.is_unlocked,
+           unlocked_by = EXCLUDED.unlocked_by,
+           reason = EXCLUDED.reason,
+           updated_at = NOW()`,
+        [overrideId, user_id, targetYear, fType, is_unlocked, req.user.id, reason || null]
+      );
+    } else {
+      const idx = memFeedbackOverrides.findIndex(
+        o => o.user_id === user_id && parseInt(o.year, 10) === targetYear && o.feedback_type === fType
+      );
+      const ovObj = {
+        id: overrideId,
+        user_id,
+        year: targetYear,
+        feedback_type: fType,
+        is_unlocked,
+        unlocked_by: req.user.id,
+        reason: reason || null,
+        updated_at: new Date().toISOString()
+      };
+      if (idx >= 0) memFeedbackOverrides[idx] = ovObj;
+      else memFeedbackOverrides.push(ovObj);
+    }
+
+    res.json({
+      message: is_unlocked
+        ? `Unlocked ${fType === 'all' ? 'all feedback forms' : fType + ' feedback'} for this user (${targetYear}).`
+        : `Locked ${fType === 'all' ? 'all feedback forms' : fType + ' feedback'} for this user (${targetYear}).`,
+      user_id,
+      year: targetYear,
+      feedback_type: fType,
+      is_unlocked
+    });
+  } catch (err) {
+    console.error('Error updating user feedback override:', err);
+    res.status(500).json({ error: 'Failed to update user feedback access.' });
+  }
+});
+
 app.post('/api/feedback', authenticateToken, async (req, res) => {
-  const { receiver_id, feedback_type, review_cycle, content, rating, is_anonymous } = req.body;
+  const { receiver_id, feedback_type, review_cycle, content, rating } = req.body;
 
   if (!receiver_id || !content || !rating) {
     return res.status(400).json({ error: 'Receiver, content, and rating are required.' });
   }
 
-  const id = 'f-' + Date.now();
-  const newItem = {
-    id,
-    giver_id: req.user.id,
-    receiver_id,
-    feedback_type: feedback_type || 'peer',
-    review_cycle: review_cycle || null,
-    content,
-    rating: parseInt(rating, 10),
-    is_anonymous: Boolean(is_anonymous),
-    created_at: new Date().toISOString()
-  };
+  const fType = feedback_type || 'peer';
 
-  if (usePg) {
-    await pool.query(
-      `INSERT INTO feedback (id, giver_id, receiver_id, feedback_type, review_cycle, content, rating, is_anonymous)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [newItem.id, newItem.giver_id, newItem.receiver_id, newItem.feedback_type, newItem.review_cycle, newItem.content, newItem.rating, newItem.is_anonymous]
-    );
-  } else {
-    memFeedback.push(newItem);
+  try {
+    const settings = await getFeedbackSettings();
+    const access = await getUserFeedbackAccess(req.user.id, settings);
+    const statusForType = access.type_status[fType];
+
+    if (statusForType && !statusForType.can_submit) {
+      return res.status(403).json({ error: statusForType.reason });
+    }
+
+    const activeYear = settings.active_year;
+    const nowIso = new Date().toISOString();
+
+    // Multi-receiver feedback (Peer Review): 1 submission per colleague per year
+    if (MULTI_RECEIVER_FEEDBACK_TYPES.includes(fType)) {
+      const lockedReceivers = statusForType?.locked_receivers || [];
+      if (lockedReceivers.includes(receiver_id)) {
+        return res.status(403).json({
+          error: `You have already submitted Peer Review for this person in ${activeYear}. You can still submit Peer Reviews for other colleagues.`
+        });
+      }
+
+      // If unlocked by HR/Super Admin to edit an existing peer review for this exact colleague, update it
+      const existingUnlockedSubId = statusForType?.unlocked_receiver_subs?.[receiver_id];
+      if (existingUnlockedSubId) {
+        if (usePg) {
+          const upd = await pool.query(
+            `UPDATE feedback
+             SET review_cycle = $1, content = $2, rating = $3, is_anonymous = FALSE, created_at = NOW()
+             WHERE id = $4
+             RETURNING *`,
+            [review_cycle || String(activeYear), content, parseInt(rating, 10), existingUnlockedSubId]
+          );
+          return res.status(200).json(upd.rows[0]);
+        } else {
+          const item = memFeedback.find(f => f.id === existingUnlockedSubId);
+          if (item) {
+            item.review_cycle = review_cycle || String(activeYear);
+            item.content = content;
+            item.rating = parseInt(rating, 10);
+            item.is_anonymous = false;
+            item.created_at = nowIso;
+          }
+          return res.status(200).json(item);
+        }
+      }
+
+      // Otherwise insert a brand-new peer review for this colleague (leaving Peer Review open for other colleagues!)
+      const id = 'f-' + Date.now();
+      const newItem = {
+        id,
+        giver_id: req.user.id,
+        receiver_id,
+        feedback_type: fType,
+        review_cycle: review_cycle || String(activeYear),
+        content,
+        rating: parseInt(rating, 10),
+        is_anonymous: false,
+        created_at: nowIso
+      };
+      if (usePg) {
+        await pool.query(
+          `INSERT INTO feedback (id, giver_id, receiver_id, feedback_type, review_cycle, content, rating, is_anonymous, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+          [newItem.id, newItem.giver_id, newItem.receiver_id, newItem.feedback_type, newItem.review_cycle, newItem.content, newItem.rating, newItem.is_anonymous]
+        );
+      } else {
+        memFeedback.push(newItem);
+      }
+      return res.status(201).json(newItem);
+    }
+
+    // Single-submission-per-year feedback types:
+    // If user already had a submission this year and was unlocked by HR/Super Admin, update that record so they still have 1 clean annual entry
+    if (statusForType && statusForType.submitted && statusForType.submission_id) {
+      const existingId = statusForType.submission_id;
+      if (usePg) {
+        const upd = await pool.query(
+          `UPDATE feedback
+           SET receiver_id = $1, review_cycle = $2, content = $3, rating = $4, is_anonymous = FALSE, created_at = NOW()
+           WHERE id = $5
+           RETURNING *`,
+          [receiver_id, review_cycle || String(activeYear), content, parseInt(rating, 10), existingId]
+        );
+        // Consume any specific type unlock override so it re-locks immediately
+        await pool.query(
+          `UPDATE feedback_user_overrides SET is_unlocked = FALSE, updated_at = NOW()
+           WHERE user_id = $1 AND year = $2 AND feedback_type = $3`,
+          [req.user.id, activeYear, fType]
+        );
+        return res.status(200).json(upd.rows[0]);
+      } else {
+        const item = memFeedback.find(f => f.id === existingId);
+        if (item) {
+          item.receiver_id = receiver_id;
+          item.review_cycle = review_cycle || String(activeYear);
+          item.content = content;
+          item.rating = parseInt(rating, 10);
+          item.is_anonymous = false;
+          item.created_at = nowIso;
+        }
+        memFeedbackOverrides.forEach(o => {
+          if (o.user_id === req.user.id && parseInt(o.year, 10) === activeYear && o.feedback_type === fType) {
+            o.is_unlocked = false;
+            o.updated_at = nowIso;
+          }
+        });
+        return res.status(200).json(item);
+      }
+    }
+
+    const id = 'f-' + Date.now();
+    const newItem = {
+      id,
+      giver_id: req.user.id,
+      receiver_id,
+      feedback_type: fType,
+      review_cycle: review_cycle || String(activeYear),
+      content,
+      rating: parseInt(rating, 10),
+      is_anonymous: false,
+      created_at: nowIso
+    };
+
+    if (usePg) {
+      await pool.query(
+        `INSERT INTO feedback (id, giver_id, receiver_id, feedback_type, review_cycle, content, rating, is_anonymous, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+        [newItem.id, newItem.giver_id, newItem.receiver_id, newItem.feedback_type, newItem.review_cycle, newItem.content, newItem.rating, newItem.is_anonymous]
+      );
+      await pool.query(
+        `UPDATE feedback_user_overrides SET is_unlocked = FALSE, updated_at = NOW()
+         WHERE user_id = $1 AND year = $2 AND feedback_type = $3`,
+        [req.user.id, activeYear, fType]
+      );
+    } else {
+      memFeedback.push(newItem);
+      memFeedbackOverrides.forEach(o => {
+        if (o.user_id === req.user.id && parseInt(o.year, 10) === activeYear && o.feedback_type === fType) {
+          o.is_unlocked = false;
+          o.updated_at = nowIso;
+        }
+      });
+    }
+
+    res.status(201).json(newItem);
+  } catch (err) {
+    console.error('Feedback submit error:', err);
+    res.status(500).json({ error: 'Failed to submit feedback.' });
   }
-
-  res.status(201).json(newItem);
 });
 
 app.delete('/api/feedback/:id', authenticateToken, requireRoles('super_admin'), async (req, res) => {
@@ -1106,8 +1669,43 @@ app.get('/api/quarterly-reviews', authenticateToken, async (req, res) => {
   if (['employee'].includes(user.role)) {
     filtered = filtered.filter(r => r.employee_id === user.id);
   } else if (user.role === 'manager') {
-    // Managers see their own reviews plus submitted/reviewed/unlocked reviews for evaluation
-    filtered = filtered.filter(r => r.employee_id === user.id || r.manager_id === user.id || (team_id && r.team_id === team_id) || ['submitted', 'reviewed', 'unlocked'].includes(r.status));
+    // Managers see their own reviews plus submitted/reviewed/unlocked reviews of employees in their team(s)
+    let mgrTeamIds = new Set();
+    let userRoleMap = {};
+    let userTeamMap = {};
+
+    if (usePg) {
+      const [pQ, tQ] = await Promise.all([
+        pool.query('SELECT id, role, team_id FROM profiles'),
+        pool.query('SELECT id, manager_id FROM teams')
+      ]);
+      pQ.rows.forEach(p => {
+        userRoleMap[p.id] = p.role;
+        userTeamMap[p.id] = p.team_id;
+        if (p.id === user.id && p.team_id) mgrTeamIds.add(p.team_id);
+      });
+      tQ.rows.forEach(t => {
+        if (t.manager_id === user.id) mgrTeamIds.add(t.id);
+      });
+    } else {
+      memProfiles.forEach(p => {
+        userRoleMap[p.id] = p.role;
+        userTeamMap[p.id] = p.team_id;
+        if (p.id === user.id && p.team_id) mgrTeamIds.add(p.team_id);
+      });
+      memTeams.forEach(t => {
+        if (t.manager_id === user.id) mgrTeamIds.add(t.id);
+      });
+    }
+
+    filtered = filtered.filter(r => {
+      if (r.employee_id === user.id) return true;
+      if (r.status === 'draft') return false;
+      const authorRole = userRoleMap[r.employee_id] || 'employee';
+      if (authorRole !== 'employee') return false; // Never expose other Managers / HR / SuperAdmin reviews
+      const effectiveTeam = r.team_id || userTeamMap[r.employee_id];
+      return r.manager_id === user.id || (effectiveTeam && mgrTeamIds.has(effectiveTeam));
+    });
   }
 
   if (employee_id) filtered = filtered.filter(r => r.employee_id === employee_id);

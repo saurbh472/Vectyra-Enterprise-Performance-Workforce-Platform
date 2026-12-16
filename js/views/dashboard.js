@@ -527,7 +527,7 @@ function cardActivity(data) {
         <div class="act-item">
           <div class="act-dot" style="background:${cols[r.type]||'var(--a1)'}"></div>
           <div>
-            <div class="act-text"><strong>${r.is_anonymous?'Anonymous':r.profiles_submitted?.full_name||'Unknown'}</strong> ${msgs[r.type]||'submitted feedback'}</div>
+            <div class="act-text"><strong>${r.profiles_submitted?.full_name || 'User'}</strong> ${msgs[r.type]||'submitted feedback'}</div>
             <div class="act-time">${fmtDate(r.created_at)}</div>
           </div>
         </div>`).join('') :

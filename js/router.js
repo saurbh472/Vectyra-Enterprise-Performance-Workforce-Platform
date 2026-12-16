@@ -123,12 +123,16 @@ function buildNav() {
   ]});
   sections.push({ label:'Feedback', items:[
     { id:'quarterly',  icon:'🗓️', label:'Quarterly Review' },
-    { id:'submit',     icon:'✏️', label:'Submit Feedback' },
-    { id:'myFeedback', icon:'📋', label:'My Submissions' },
+    { id:'submit',     icon:'📝', label:'Annual Feedback' },
+    { id:'myFeedback', icon:'📋', label:'My Submissions', roles:['admin','manager','employee'] },
   ]});
   if (canSeeAll()) {
     sections.push({ label:'Executive Oversight', items:[
       { id:'allFeedback', icon:'🗂️', label: 'Company Feedback', badge:'feedbackBadge' },
+    ]});
+  } else if (role === 'manager') {
+    sections.push({ label:'Team Oversight', items:[
+      { id:'allFeedback', icon:'🗂️', label: 'Team Feedback', badge:'feedbackBadge' },
     ]});
   }
   if (canSeeAll()) {
@@ -139,7 +143,6 @@ function buildNav() {
       { id:'orgChart',    icon:'🌐', label:'Org Chart' },
     ]});
     sections.push({ label:'Admin', items:[
-      { id:'templates', icon:'📝', label:'Form Templates' },
       { id:'cycles',    icon:'🔁', label:'Review Cycles' },
     ]});
   }

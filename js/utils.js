@@ -74,6 +74,12 @@ function openModal() {
 function closeModal() {
   const overlay = document.getElementById('overlay');
   if (overlay) overlay.classList.remove('open');
+  const modal = document.getElementById('modal');
+  if (modal) {
+    modal.classList.remove('modal-wide');
+    modal.style.maxWidth = '';
+    modal.style.width = '';
+  }
 }
 
 function closeOverlay(e) {

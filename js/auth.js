@@ -68,12 +68,25 @@ async function doLogin() {
   }
 }
 
+function resetSessionViewState() {
+  feedbackCache = [];
+  if (typeof feedbackControlsCache !== 'undefined') feedbackControlsCache = null;
+  if (typeof currentFeedbackFilter !== 'undefined') {
+    currentFeedbackFilter = { search: '', type: 'all', minRating: 'all', sort: 'newest' };
+  }
+  if (typeof submitFeedbackTab !== 'undefined') submitFeedbackTab = 'forms';
+  if (typeof mySubFilterTab !== 'undefined') mySubFilterTab = 'all';
+  if (typeof qrInitializedForUserId !== 'undefined') qrInitializedForUserId = null;
+  if (typeof qrCurrentTab !== 'undefined') qrCurrentTab = 'form';
+}
+
 async function doLogout() {
   if (!isDemo) {
     API.logout();
   }
   currentUser = null;
   currentProfile = null;
+  resetSessionViewState();
   showAuth();
   toast('Signed out successfully', 'info');
 }

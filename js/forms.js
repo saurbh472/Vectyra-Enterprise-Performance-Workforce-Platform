@@ -2,6 +2,12 @@
 // DYNAMIC FORM BUILDER & SUBMISSION HANDLER
 // ═══════════════════════════════════════════════
 function selectFormType(type, el) {
+  if (!isDemo && typeof feedbackControlsCache !== 'undefined' && feedbackControlsCache?.type_status?.[type]) {
+    const st = feedbackControlsCache.type_status[type];
+    if (!st.can_submit) {
+      return toast('🔒 ' + st.reason, 'warn');
+    }
+  }
   document.querySelectorAll('.type-card').forEach(c => c.classList.remove('on'));
   el.classList.add('on');
   document.getElementById('formArea').innerHTML = buildForm(type);
@@ -25,10 +31,6 @@ function buildForm(type) {
       <div class="rating-group"><div class="rating-qlabel">Overall Rating</div>${fRating('rating_overall')}</div>
       <div class="form-group"><label class="form-label">Key Strengths &amp; Accomplishments</label><textarea class="form-input" id="fb_strengths" style="min-height:80px"></textarea></div>
       <div class="form-group"><label class="form-label">Areas for Improvement</label><textarea class="form-input" id="fb_improvements" style="min-height:80px"></textarea></div>
-      <div class="form-group">
-        <label class="switch"><input type="checkbox" id="fb_anon"><span class="slider"></span></label>
-        <span style="font-size:12px;color:var(--t2);margin-left:8px;font-weight:600">Submit Anonymously (Mask my identity)</span>
-      </div>
     </div>
     <div class="form-foot" style="padding:16px 26px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between">
       <button class="btn btn-primary" onclick="submitFeedbackForm('${type}')">Submit Feedback →</button>
@@ -100,8 +102,15 @@ function buildStructuredForm(type, tpl) {
               }
 
               if (!pool.length) return `<option value="">No eligible people found</option>`;
+              const lockedPeerIds = (type === 'peer' && typeof feedbackControlsCache !== 'undefined' && Array.isArray(feedbackControlsCache?.type_status?.peer?.locked_receivers))
+                ? feedbackControlsCache.type_status.peer.locked_receivers
+                : [];
+              const yrLabel = (typeof feedbackControlsCache !== 'undefined' && feedbackControlsCache?.active_year) || new Date().getFullYear();
               return '<option value="">— Select a person —</option>' +
-                pool.map(u => `<option value="${u.id}">${u.full_name} (${roleLabel(u.role)}${u.department ? ' • ' + u.department : ''})</option>`).join('');
+                pool.map(u => {
+                  const alreadyDone = lockedPeerIds.includes(u.id);
+                  return `<option value="${u.id}" ${alreadyDone ? 'disabled' : ''}>${u.full_name} (${roleLabel(u.role)}${u.department ? ' • ' + u.department : ''})${alreadyDone ? ` — ✓ Already Submitted (${yrLabel})` : ''}</option>`;
+                }).join('');
             })()}
           </select>
         </div>
@@ -164,11 +173,6 @@ function buildStructuredForm(type, tpl) {
           </select>
         </div>
       ` : ''}
-
-      <div class="form-group" style="padding-top:14px;border-top:1px solid var(--border)">
-        <label class="switch"><input type="checkbox" id="fb_anon"><span class="slider"></span></label>
-        <span style="font-size:12px;color:var(--t2);margin-left:8px;font-weight:600">Submit Anonymously (Hide my identity)</span>
-      </div>
     </div>
     <div class="form-foot" style="padding:16px 26px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between">
       <button class="btn btn-primary" onclick="submitFeedbackForm('${type}')" style="background:${color}">Submit ${typeLabel(type)} Feedback →</button>
@@ -236,20 +240,39 @@ async function submitFeedbackForm(type) {
     fullContent = gv('fb_strengths') || 'Feedback submission';
   }
 
+  const activeYear = (typeof feedbackControlsCache !== 'undefined' && feedbackControlsCache?.active_year)
+    ? feedbackControlsCache.active_year
+    : new Date().getFullYear();
+
+  const confirmMsg = type === 'peer'
+    ? `Submit your Peer Review for ${subjUser?.full_name || 'this colleague'} (${activeYear})?\n\nYou can submit Peer Reviews for multiple colleagues (once per colleague per year).`
+    : `Submit your ${typeLabel(type)} feedback for ${activeYear}?\n\nEach feedback form can only be submitted once per year and will lock automatically after submission. Only HR or Super Admin can unlock it if edits are needed.`;
+
+  const ok = confirm(confirmMsg);
+  if (!ok) return;
+
   const data = {
     receiver_id: subjectId,
     feedback_type: type,
-    review_cycle: 'c1',
+    review_cycle: String(activeYear),
     content: fullContent,
     rating: Math.round(score),
-    is_anonymous: document.getElementById('fb_anon')?.checked || false,
+    is_anonymous: false,
     peer_details: peerDetailsObj
   };
 
-  await saveRecord(data);
-
-  toast(`✅ ${typeLabel(type)} feedback submitted successfully!`, 'success');
-  navigate('dashboard');
+  try {
+    await saveRecord(data);
+    toast(
+      type === 'peer'
+        ? `✅ Peer Review for ${subjUser?.full_name || 'colleague'} submitted! You can review additional peers anytime.`
+        : `✅ ${typeLabel(type)} feedback submitted & locked for ${activeYear}!`,
+      'success'
+    );
+    navigate('submit');
+  } catch (err) {
+    toast(err.message || 'Unable to submit feedback', 'err');
+  }
 }
 
 async function saveRecord(data) {
@@ -263,35 +286,49 @@ async function saveRecord(data) {
   await API.createFeedback(data);
 }
 
-async function fetchFeedback() {
+async function fetchFeedback(mineOnly = false) {
   if (isDemo) {
+    if (mineOnly) {
+      return MOCK_FEEDBACK.filter(r => r.giver_id === currentProfile.id || r.submitted_by === currentProfile.id);
+    }
+
     const getProfileRole = (profileId) => {
       const p = (allUsers.length ? allUsers : MOCK_PROFILES).find(x => x.id === profileId);
       return p ? p.role : null;
     };
 
     if (isSuper()) {
-      // Super Admin sees all except feedback directed to Super Admin
       return MOCK_FEEDBACK.filter(r => {
         const receiverRole = getProfileRole(r.receiver_id);
         return r.receiver_id !== currentProfile.id && receiverRole !== 'super_admin';
       });
     } else if (isAdmin()) {
-      // HR sees all except feedback directed to HR (feedback for HR directed to Superadmin only; sees feedback for Superadmin)
       return MOCK_FEEDBACK.filter(r => {
         const receiverRole = getProfileRole(r.receiver_id);
-        return r.receiver_id !== currentProfile.id && receiverRole !== 'admin';
+        const fType = r.feedback_type || r.type;
+        return fType !== 'hr' && r.receiver_id !== currentProfile.id && receiverRole !== 'admin';
+      });
+    } else if (currentProfile?.role === 'manager') {
+      return MOCK_FEEDBACK.filter(r => {
+        const receiverRole = getProfileRole(r.receiver_id) || 'employee';
+        const fType = r.feedback_type || r.type;
+        return ['self', '360', 'peer'].includes(fType) && !['super_admin', 'admin'].includes(receiverRole);
       });
     } else {
-      // Managers / Employees can only view their own submitted feedback
       return MOCK_FEEDBACK.filter(r => r.giver_id === currentProfile.id);
     }
   }
 
   try {
-    const list = await API.getFeedback();
-    feedbackCache = list || [];
-    return feedbackCache;
+    const list = await API.getFeedback(mineOnly);
+    if (!mineOnly) feedbackCache = list || [];
+    else {
+      // Ensure openDetail() can find own submissions too
+      (list || []).forEach(item => {
+        if (!feedbackCache.some(x => x.id === item.id)) feedbackCache.push(item);
+      });
+    }
+    return list || [];
   } catch (err) {
     toast(`Error loading feedback: ${err.message}`, 'err');
     return [];

@@ -94,6 +94,12 @@ async function deleteTeam(id, name) {
     const idx = MOCK_TEAMS.findIndex(t => t.id === id);
     if (idx !== -1) MOCK_TEAMS.splice(idx, 1);
     allTeams = [...MOCK_TEAMS];
+  } else {
+    try {
+      await API.deleteTeam(id);
+    } catch (err) {
+      return toast('Error deleting team: ' + err.message, 'err');
+    }
   }
   toast('Team deleted', 'info');
   await loadMeta();
@@ -105,6 +111,12 @@ async function updateTeamManager(teamId, managerId) {
     const team = MOCK_TEAMS.find(t => t.id === teamId);
     if (team) team.manager_id = managerId || null;
     allTeams = [...MOCK_TEAMS];
+  } else {
+    try {
+      await API.updateTeam(teamId, { manager_id: managerId || null });
+    } catch (err) {
+      return toast('Error updating team manager: ' + err.message, 'err');
+    }
   }
   toast('Team manager updated!', 'success');
   await loadMeta();

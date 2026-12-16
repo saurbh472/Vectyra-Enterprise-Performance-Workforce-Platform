@@ -111,6 +111,12 @@ const API = {
     });
   },
 
+  async resetUserPassword(userId) {
+    return await this.request(`/api/users/${userId}/reset-password`, {
+      method: 'PUT'
+    });
+  },
+
   async deleteUser(userId) {
     return await this.request(`/api/users/${userId}`, {
       method: 'DELETE'
@@ -140,6 +146,19 @@ const API = {
     });
   },
 
+  async updateTeam(teamId, data) {
+    return await this.request(`/api/teams/${teamId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async deleteTeam(teamId) {
+    return await this.request(`/api/teams/${teamId}`, {
+      method: 'DELETE'
+    });
+  },
+
   async getCycles() {
     return await this.request('/api/cycles');
   },
@@ -152,8 +171,8 @@ const API = {
   },
 
   // Feedback Methods
-  async getFeedback() {
-    return await this.request('/api/feedback');
+  async getFeedback(mineOnly = false) {
+    return await this.request(`/api/feedback${mineOnly ? '?mine=true' : ''}`);
   },
 
   async createFeedback(data) {
@@ -166,6 +185,24 @@ const API = {
   async deleteFeedback(id) {
     return await this.request(`/api/feedback/${id}`, {
       method: 'DELETE'
+    });
+  },
+
+  async getFeedbackControls() {
+    return await this.request('/api/feedback/controls');
+  },
+
+  async setGlobalFeedbackControl(formsEnabled, activeYear) {
+    return await this.request('/api/feedback/controls/global', {
+      method: 'PUT',
+      body: JSON.stringify({ forms_enabled: formsEnabled, active_year: activeYear })
+    });
+  },
+
+  async setUserFeedbackOverride(payload) {
+    return await this.request('/api/feedback/controls/user', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
     });
   },
 

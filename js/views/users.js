@@ -63,8 +63,9 @@ async function pageUsers() {
               <td style="color:var(--t3);font-size:12px">${escapeHtml(u.department || '—')}</td>
               <td><span class="badge badge-${u.role}">${roleLabel(u.role)}</span></td>
               <td style="text-align:right">
-                <div style="display:flex;gap:6px;justify-content:flex-end">
+                <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">
                   <button class="btn btn-ghost btn-sm" onclick="openViewUserModal('${u.id}')" title="View Full Profile & Info">👁️ View Info</button>
+                  ${u.id !== currentProfile.id && !(u.role === 'super_admin' && !isSuper) ? `<button class="btn btn-ghost btn-sm" style="color:var(--a2);border:1px solid rgba(217,119,6,0.3)" data-name="${escapeHtml(u.full_name)}" data-email="${escapeHtml(u.email)}" onclick="confirmResetUserPassword('${u.id}', this.dataset.name, this.dataset.email)" title="Reset password to admin">🔑 Reset Password</button>` : ''}
                   ${isSuper && u.id !== currentProfile.id ? `<button class="btn btn-ghost btn-sm" style="color:var(--err)" onclick="confirmDeleteUser('${u.id}','${escapeHtml(u.full_name)}')">🗑️</button>` : ''}
                 </div>
               </td>
@@ -183,10 +184,30 @@ function openViewUserModal(userId) {
     </div>
 
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:20px">
+      ${u.id !== currentProfile.id && !(u.role === 'super_admin' && currentProfile?.role !== 'super_admin') ? `<button class="btn btn-ghost" style="color:var(--a2);border:1px solid rgba(217,119,6,0.35)" data-name="${escapeHtml(u.full_name)}" data-email="${escapeHtml(u.email)}" onclick="confirmResetUserPassword('${u.id}', this.dataset.name, this.dataset.email)">🔑 Reset Password to "admin"</button>` : ''}
       <button class="btn btn-ghost" onclick="closeModal()">Close</button>
     </div>`;
 
   openModal();
+}
+
+async function confirmResetUserPassword(userId, fullName, email) {
+  const ok = confirm(
+    `Reset password for ${fullName} (${email})?\n\nTheir password will be set to: admin\nAfter signing in with "admin", they can change their password anytime from My Profile.`
+  );
+  if (!ok) return;
+
+  if (isDemo) {
+    toast(`✅ [Demo] Password for ${fullName} reset to "admin"`, 'success');
+    return;
+  }
+
+  try {
+    await API.resetUserPassword(userId);
+    toast(`✅ Password for ${fullName} reset to "admin". They can sign in and change it from My Profile.`, 'success');
+  } catch (err) {
+    toast('Error resetting password: ' + err.message, 'err');
+  }
 }
 
 function openCreateUserModal() {

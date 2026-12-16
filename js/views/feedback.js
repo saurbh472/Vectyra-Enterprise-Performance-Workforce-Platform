@@ -9,73 +9,362 @@ let currentFeedbackFilter = {
   sort: 'newest'
 };
 
+let feedbackControlsCache = null;
+let submitFeedbackTab = 'forms'; // 'forms' | 'templates'
+
+function switchSubmitFeedbackTab(tab) {
+  submitFeedbackTab = tab;
+  pageSubmit();
+}
+
+async function loadFeedbackControls() {
+  if (isDemo) {
+    const curY = new Date().getFullYear();
+    const statusMap = {};
+    ['manager', 'peer', 'hr', 'self', '360', 'exit'].forEach(t => {
+      statusMap[t] = { can_submit: true, submitted: false, unlocked: false, locked: false, reason: `Open for ${curY}` };
+    });
+    feedbackControlsCache = { forms_enabled: true, active_year: curY, type_status: statusMap, overrides: [] };
+    return feedbackControlsCache;
+  }
+  try {
+    feedbackControlsCache = await API.getFeedbackControls();
+    return feedbackControlsCache;
+  } catch (err) {
+    console.warn('Could not load feedback controls:', err);
+    return null;
+  }
+}
+
 async function pageSubmit() {
   const main = document.getElementById('pageContent');
+  main.innerHTML = `<div class="loading"><div class="spinner"></div> Loading Annual Feedback Forms…</div>`;
+
+  await loadMeta();
+  const controls = await loadFeedbackControls();
   const myTeam = allTeams.find(t => t.id === currentProfile?.team_id);
+  const activeYear = controls?.active_year || new Date().getFullYear();
+  const formsEnabled = controls ? Boolean(controls.forms_enabled) : false;
+  const typeStatus = controls?.type_status || {};
+
+  const cards = [
+    { type: 'manager', color: '#4f46e5', icon: '🏆', name: 'Manager Feedback', desc: "Review your manager's leadership, support & direction" },
+    { type: 'peer', color: '#059669', icon: '🤝', name: 'Peer Review', desc: 'Give structured feedback to teammates and peers' },
+    { type: 'hr', color: '#d97706', icon: '🏛️', name: 'HR & Culture', desc: 'Evaluate HR responsiveness, culture & workplace experience' },
+    { type: 'self', color: '#e11d48', icon: '🪞', name: 'Self Assessment', desc: 'Reflect on your own KRAs, accomplishments & growth areas' },
+    { type: '360', color: '#0284c7', icon: '🔄', name: 'Cross Functional Feedback', desc: 'Evaluate colleagues working across different teams & functions' },
+    { type: 'exit', color: '#ca8a04', icon: '🚪', name: 'Exit Interview', desc: 'Feedback upon departure or offboarding' }
+  ];
+
+  const unlockedAnyCount = cards.filter(c => typeStatus[c.type]?.unlocked).length;
+
+  const statusBannerHtml = formsEnabled
+    ? `<div style="background:rgba(5,150,105,.08);border:1px solid rgba(5,150,105,.28);border-radius:14px;padding:14px 18px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="font-size:20px">🔓</div>
+          <div>
+            <div style="font-weight:700;font-size:13px;color:var(--a3)">Annual Feedback Window (${activeYear}) is Open</div>
+            <div style="font-size:12px;color:var(--t2);margin-top:2px">Each feedback form can be filled <strong>once per year</strong> and locks automatically after submission. Ask HR or Super Admin to unlock if you need to correct a submission.</div>
+          </div>
+        </div>
+        ${canSeeAll() ? `<button class="btn btn-ghost btn-sm" onclick="navigate('allFeedback')">⚙️ Manage Enable / Lock Controls →</button>` : ''}
+      </div>`
+    : `<div style="background:rgba(220,38,38,.08);border:1px solid rgba(220,38,38,.28);border-radius:14px;padding:14px 18px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="font-size:20px">🔒</div>
+          <div>
+            <div style="font-weight:700;font-size:13px;color:var(--a4)">Annual Feedback Forms (${activeYear}) are Currently Disabled</div>
+            <div style="font-size:12px;color:var(--t2);margin-top:2px">
+              ${unlockedAnyCount > 0
+                ? `Global feedback is closed, but HR / Super Admin has unlocked <strong>${unlockedAnyCount} form${unlockedAnyCount===1?'':'s'}</strong> specifically for you below.`
+                : 'Feedback submission is controlled by HR &amp; Super Admin. Once enabled, you can fill each form once per year.'}
+            </div>
+          </div>
+        </div>
+        ${canSeeAll() ? `<button class="btn btn-primary btn-sm" style="width:auto" onclick="navigate('allFeedback')">🔓 Enable / Manage Controls →</button>` : ''}
+      </div>`;
+
+  const isHrOrSuper = canSeeAll();
+  if (!isHrOrSuper) submitFeedbackTab = 'forms';
+
+  const tabNavHtml = isHrOrSuper ? `
+    <div class="qr-tab-nav mb20">
+      <button class="qr-tab-btn ${submitFeedbackTab==='forms'?'active':''}" onclick="switchSubmitFeedbackTab('forms')">
+        📝 Annual Feedback Forms
+      </button>
+      <button class="qr-tab-btn ${submitFeedbackTab==='templates'?'active':''}" onclick="switchSubmitFeedbackTab('templates')">
+        ⚙️ Edit Form Templates <span class="badge-pill" style="background:rgba(79,70,229,.14);color:var(--a1)">HR / Super Admin</span>
+      </button>
+    </div>
+  ` : '';
+
   main.innerHTML = `<div class="page-header">
     <div>
-      <div class="page-title">Submit Feedback</div>
-      <div class="page-sub">Choose a feedback type below${myTeam ? ` &bull; Your team: <strong>${escapeHtml(myTeam.name)}</strong>` : ''}</div>
+      <div class="page-title">Annual Feedback Form (${activeYear})</div>
+      <div class="page-sub">${submitFeedbackTab === 'templates' ? 'Edit questions &amp; rating metrics for all annual feedback forms' : `Yearly feedback forms (1 submission per year per form)${myTeam ? ` &bull; Your team: <strong>${escapeHtml(myTeam.name)}</strong>` : ''}`}</div>
     </div>
   </div><div class="content fade-up">
-    <div class="type-grid">
-      <div class="type-card" style="--tc:#4f46e5" onclick="selectFormType('manager',this)">
-        <div class="type-icon">🏆</div><div class="type-name">Manager Feedback</div><div class="type-desc">Review your manager's leadership, support &amp; direction</div>
+    ${tabNavHtml}
+    ${submitFeedbackTab === 'templates' && isHrOrSuper ? `
+      <div id="submitTemplateArea">${buildQuestionTemplatesEditorHtml()}</div>
+    ` : `
+      ${statusBannerHtml}
+      <div class="type-grid">
+        ${cards.map(c => {
+          const st = typeStatus[c.type] || { can_submit: formsEnabled, submitted: false, unlocked: false, locked: !formsEnabled };
+          let badgeHtml = `<span class="badge" style="background:rgba(5,150,105,.12);color:var(--a3);font-size:10px">✅ Open (${activeYear})</span>`;
+          if (st.multi_receiver && st.can_submit) {
+            badgeHtml = st.submitted_count > 0
+              ? `<span class="badge" style="background:rgba(5,150,105,.14);color:var(--a3);font-size:10px">✅ Open (${st.submitted_count} submitted • Multi-Peer)</span>`
+              : `<span class="badge" style="background:rgba(5,150,105,.12);color:var(--a3);font-size:10px">✅ Open (Multiple Peers Allowed)</span>`;
+          } else if (st.unlocked && st.submitted) {
+            badgeHtml = `<span class="badge" style="background:rgba(245,158,11,.15);color:var(--a2);font-size:10px">🔓 Unlocked to Refill (${activeYear})</span>`;
+          } else if (st.unlocked && !st.submitted) {
+            badgeHtml = `<span class="badge" style="background:rgba(5,150,105,.14);color:var(--a3);font-size:10px">🔓 Enabled for You (${activeYear})</span>`;
+          } else if (st.submitted && !st.can_submit) {
+            badgeHtml = `<span class="badge" style="background:rgba(220,38,38,.12);color:var(--a4);font-size:10px">🔒 Submitted &amp; Locked (${activeYear})</span>`;
+          } else if (!st.can_submit) {
+            badgeHtml = `<span class="badge" style="background:rgba(100,116,139,.14);color:var(--t3);font-size:10px">🔒 Locked by HR / Admin</span>`;
+          }
+          const lockedStyle = st.can_submit ? '' : 'opacity:.65;';
+          return `
+            <div class="type-card" style="--tc:${c.color};${lockedStyle}" onclick="selectFormType('${c.type}',this)">
+              <div class="type-icon">${c.icon}</div>
+              <div class="type-name">${c.name}</div>
+              <div class="type-desc">${c.desc}</div>
+              <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                ${badgeHtml}
+                ${isHrOrSuper ? `<button type="button" class="btn btn-ghost btn-sm" style="padding:3px 9px;font-size:10px" onclick="event.stopPropagation();openFeedbackTemplateEditor('${c.type}')">✏️ Edit Template</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
       </div>
-      <div class="type-card" style="--tc:#059669" onclick="selectFormType('peer',this)">
-        <div class="type-icon">🤝</div><div class="type-name">Peer Review</div><div class="type-desc">Give structured feedback to teammates and peers</div>
-      </div>
-      <div class="type-card" style="--tc:#d97706" onclick="selectFormType('hr',this)">
-        <div class="type-icon">🏛️</div><div class="type-name">HR &amp; Culture</div><div class="type-desc">Evaluate HR responsiveness, culture &amp; workplace experience</div>
-      </div>
-      <div class="type-card" style="--tc:#e11d48" onclick="selectFormType('self',this)">
-        <div class="type-icon">🪞</div><div class="type-name">Self Assessment</div><div class="type-desc">Reflect on your own KRAs, accomplishments &amp; growth areas</div>
-      </div>
-      <div class="type-card" style="--tc:#0284c7" onclick="selectFormType('360',this)">
-        <div class="type-icon">🔄</div><div class="type-name">Cross Functional Feedback</div><div class="type-desc">Evaluate colleagues working across different teams &amp; functions</div>
-      </div>
-      <div class="type-card" style="--tc:#ca8a04" onclick="selectFormType('exit',this)">
-        <div class="type-icon">🚪</div><div class="type-name">Exit Interview</div><div class="type-desc">Feedback upon departure or offboarding</div>
-      </div>
-    </div>
-    <div id="formArea"></div>
+      <div id="formArea"></div>
+    `}
   </div>`;
 }
 
 async function pageAllFeedback() {
-  if (!canSeeAll()) {
+  if (!canManage()) {
     return accessDenied();
   }
-  const rawData = await fetchFeedback();
-  const title = isSuper() ? 'Company Feedback Oversight' : 'Company Feedback Oversight (HR)';
+  await loadMeta();
+  const isHrOrSuper = canSeeAll();
+  const isMgrOnly = currentProfile?.role === 'manager';
+
+  const [rawData, controls, teamQrData] = await Promise.all([
+    fetchFeedback(false),
+    isHrOrSuper ? loadFeedbackControls() : Promise.resolve(null),
+    (isMgrOnly && !isDemo && typeof API !== 'undefined' && API.getQuarterlyReviews)
+      ? API.getQuarterlyReviews({}).catch(() => [])
+      : Promise.resolve([])
+  ]);
+
+  const employeeQuarterlyReviews = isMgrOnly
+    ? (Array.isArray(teamQrData) ? teamQrData.filter(r => r.employee_id !== currentProfile.id && r.status !== 'draft') : [])
+    : [];
+
+  const title = isSuper()
+    ? 'Company Feedback Oversight'
+    : isAdmin()
+      ? 'Company Feedback Oversight (HR)'
+      : 'Team Feedback Oversight';
+
   const subTitle = isSuper()
-    ? '🔒 Executive Oversight: You can view all company feedback & ratings including evaluations for HR. Feedback directed to Super Admin is routed exclusively to HR.'
-    : '🔒 HR Oversight: You can view all company feedback & ratings including evaluations for Super Admin. Feedback directed to HR is routed exclusively to Super Admin.';
+    ? '🔒 Executive Oversight: View all annual feedback including HR & Culture and Manager Feedback (feedback for Super Admin is routed exclusively to HR).'
+    : isAdmin()
+      ? '🔒 HR Oversight: View company annual feedback including Manager Feedback & Super Admin reviews (HR & Culture feedback is routed exclusively to Super Admin).'
+      : '👥 Manager View: View your team’s Quarterly Reviews plus allowed Annual Feedback (Self Assessment, Cross Functional 360°, and Peer Review only — Manager Feedback & HR & Culture are restricted).';
+
+  const activeYear = controls?.active_year || new Date().getFullYear();
+  const formsEnabled = Boolean(controls?.forms_enabled);
+  const overrides = Array.isArray(controls?.overrides) ? controls.overrides : [];
+  const curY = new Date().getFullYear();
+  const yearList = Array.from(new Set([curY + 1, curY, curY - 1, activeYear])).sort((a, b) => b - a);
+  const userMap = {};
+  allUsers.forEach(u => userMap[u.id] = u);
+
+  const allowedTypeOptions = isSuper()
+    ? [
+        ['all', 'All Feedback Types'],
+        ['manager', 'Manager Feedback'],
+        ['peer', 'Peer Review'],
+        ['hr', 'HR & Culture'],
+        ['self', 'Self Assessment'],
+        ['360', 'Cross Functional (360)'],
+        ['exit', 'Exit Interview']
+      ]
+    : isAdmin()
+      ? [
+          ['all', 'All Feedback Types'],
+          ['manager', 'Manager Feedback'],
+          ['peer', 'Peer Review'],
+          ['self', 'Self Assessment'],
+          ['360', 'Cross Functional (360)'],
+          ['exit', 'Exit Interview']
+        ]
+      : [
+          ['all', 'All Allowed Types'],
+          ['self', 'Self Assessment'],
+          ['360', 'Cross Functional (360)'],
+          ['peer', 'Peer Review']
+        ];
+
+  if (!allowedTypeOptions.some(([val]) => val === currentFeedbackFilter.type)) {
+    currentFeedbackFilter.type = 'all';
+  }
 
   document.getElementById('pageContent').innerHTML = `
-  <div class="page-header" style="display:flex;justify-content:space-between;align-items:center">
+  <div class="page-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
     <div>
       <div class="page-title">${title}</div>
       <div class="page-sub">${subTitle}</div>
     </div>
-    <button class="btn btn-primary" onclick="openExportCSVModal()">📊 Export Reports (CSV)</button>
+    ${isHrOrSuper ? `<button class="btn btn-primary" style="width:auto" onclick="openExportCSVModal()">📊 Export Reports (CSV)</button>` : ''}
   </div>
   <div class="content fade-up">
+    ${isHrOrSuper ? `
+    <!-- HR & SUPER ADMIN ANNUAL FEEDBACK ACCESS & LOCK CONTROL PANEL -->
+    <div class="card mb16" style="border:1px solid var(--border);border-radius:16px">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <div class="card-title">🔐 Annual Feedback Form Controls (1x / Year Lock Manager)</div>
+          <div class="card-sub">Enable or disable feedback forms for everyone, or unlock a specific person to fix/resubmit</div>
+        </div>
+        <span class="badge" style="font-size:11px;padding:5px 12px;background:${formsEnabled ? 'rgba(5,150,105,.14)' : 'rgba(220,38,38,.12)'};color:${formsEnabled ? 'var(--a3)' : 'var(--a4)'};font-weight:700">
+          ${formsEnabled ? `🔓 ENABLED FOR ALL (${activeYear})` : `🔒 DISABLED FOR ALL (${activeYear})`}
+        </span>
+      </div>
+      <div class="card-body">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px">
+          <!-- GLOBAL ENABLE / DISABLE FOR ALL -->
+          <div style="background:var(--s2);border:1px solid var(--border);border-radius:12px;padding:16px">
+            <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:4px">🌐 Global Control (Enable / Disable for All)</div>
+            <div style="font-size:11px;color:var(--t3);margin-bottom:12px">Controls whether all employees &amp; managers can submit their annual feedback forms for the selected year.</div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+              <select id="fbCtrlYear" class="form-input" style="width:auto;padding:7px 12px;font-size:12px;font-weight:700">
+                ${yearList.map(y => `<option value="${y}" ${y===activeYear?'selected':''}>Year ${y}</option>`).join('')}
+              </select>
+              ${formsEnabled
+                ? `<button class="btn btn-danger btn-sm" style="padding:8px 16px;font-weight:700" onclick="toggleGlobalFeedbackForms(false)">🔒 Disable / Lock for All</button>`
+                : `<button class="btn btn-primary btn-sm" style="width:auto;padding:8px 16px;background:var(--a3)" onclick="toggleGlobalFeedbackForms(true)">🔓 Enable Forms for All</button>`}
+            </div>
+          </div>
+
+          <!-- PARTICULAR USER UNLOCK / ENABLE -->
+          <div style="background:var(--s2);border:1px solid var(--border);border-radius:12px;padding:16px">
+            <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:4px">👤 Unlock / Enable Particular Person</div>
+            <div style="font-size:11px;color:var(--t3);margin-bottom:10px">Allow a specific person to refill a form if they filled it wrong, or enable them individually even when global forms are closed.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <select id="fbUnlockUserSel" class="form-input" style="flex:1;min-width:160px;padding:7px 10px;font-size:12px">
+                <option value="">— Select Person —</option>
+                ${allUsers.map(u => `<option value="${u.id}">${escapeHtml(u.full_name)} (${roleLabel(u.role)})</option>`).join('')}
+              </select>
+              <select id="fbUnlockTypeSel" class="form-input" style="width:auto;padding:7px 10px;font-size:12px">
+                <option value="all">All Feedback Forms</option>
+                <option value="manager">Manager Feedback</option>
+                <option value="peer">Peer Review</option>
+                <option value="hr">HR &amp; Culture</option>
+                <option value="self">Self Assessment</option>
+                <option value="360">Cross Functional (360)</option>
+                <option value="exit">Exit Interview</option>
+              </select>
+              <button class="btn btn-primary btn-sm" style="width:auto;padding:8px 14px" onclick="unlockSelectedFeedbackUser()">🔓 Unlock / Enable</button>
+            </div>
+          </div>
+        </div>
+
+        ${overrides.length ? `
+          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+            <div style="font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase;margin-bottom:8px">Active Individual Unlocks (${activeYear})</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${overrides.map(ov => {
+                const u = userMap[ov.user_id] || { full_name: ov.user_id };
+                const tLabel = ov.feedback_type === 'all' ? 'All Forms' : typeLabel(ov.feedback_type);
+                return `
+                  <div style="display:inline-flex;align-items:center;gap:8px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.35);border-radius:20px;padding:4px 10px 4px 12px;font-size:11px">
+                    <span style="font-weight:700;color:var(--text)">🔓 ${escapeHtml(u.full_name)}</span>
+                    <span style="color:var(--a2);font-weight:600">(${escapeHtml(tLabel)})</span>
+                    <button class="btn btn-ghost btn-sm" style="padding:2px 7px;font-size:10px;color:var(--a4)"
+                      data-name="${escapeHtml(u.full_name)}"
+                      onclick="revokeFeedbackUserUnlock('${ov.user_id}','${ov.feedback_type}',this.dataset.name)">🔒 Lock</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+    ` : ''}
+
+    ${isMgrOnly ? `
+    <!-- MANAGER VIEW: TEAM QUARTERLY REVIEW SUBMISSIONS -->
+    <div class="card mb24">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <div class="card-title">🗓️ Employee Quarterly Reviews (${employeeQuarterlyReviews.length})</div>
+          <div class="card-sub">Submitted Self Review Sheets, KPI Self-Assessments &amp; Skill Matrices from employees</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" onclick="qrCurrentTab='teamReviews';navigate('quarterly')">Open Quarterly Portal →</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Employee</th>
+              <th>Quarter / Year</th>
+              <th>Status</th>
+              <th>Self Rating Avg</th>
+              <th>Submitted On</th>
+              <th style="text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${employeeQuarterlyReviews.length ? employeeQuarterlyReviews.map(r => {
+              const emp = userMap[r.employee_id] || { full_name: r.employee_id, department: '—' };
+              const statusBadge = r.status === 'reviewed'
+                ? '<span class="badge badge-peer">✓ Manager Reviewed</span>'
+                : r.status === 'unlocked'
+                  ? '<span class="badge" style="background:rgba(5,150,105,.12);color:var(--a3)">Unlocked</span>'
+                  : '<span class="badge badge-hr">Pending Evaluation</span>';
+              return `
+                <tr>
+                  <td>
+                    <div style="font-weight:700;color:var(--text)">${escapeHtml(emp.full_name)}</div>
+                    <div style="font-size:11px;color:var(--t3)">${escapeHtml(emp.department || '—')}</div>
+                  </td>
+                  <td style="font-weight:600">${escapeHtml(r.quarter)} ${r.year}</td>
+                  <td>${statusBadge}</td>
+                  <td style="font-weight:700;color:var(--a2)">⭐ ${r.overall_score || '0.0'} / 5.0</td>
+                  <td style="font-size:12px;color:var(--t3)">${fmtDate(r.updated_at || r.created_at)}</td>
+                  <td style="text-align:right">
+                    <div style="display:flex;gap:6px;justify-content:flex-end">
+                      <button class="btn btn-ghost btn-sm" onclick="openReviewModal('${r.id}')">👁️ View Full Form</button>
+                      <button class="btn btn-primary btn-sm" style="width:auto" onclick="openManagerReviewModal('${r.id}')">✏️ Evaluate</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('') : `<tr><td colspan="6"><div class="empty"><div class="empty-icon">🗓️</div><div class="empty-sub">No employee quarterly reviews submitted yet</div></div></td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:10px">📝 Team Annual Feedback (Self Assessment, Cross Functional 360° &amp; Peer Review Only)</div>
+    ` : ''}
+
     <!-- FILTERS TOOLBAR -->
     <div class="card mb16" style="padding:14px;background:var(--s1)">
       <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
         <div style="flex:1;min-width:200px">
           <input class="form-input" id="fbSearchInput" placeholder="🔍 Search subject, submitter, or comments…" value="${escapeHtml(currentFeedbackFilter.search)}" oninput="updateFeedbackFilter('search', this.value)" style="font-size:13px">
         </div>
-        <div style="width:160px">
+        <div style="width:180px">
           <select class="form-input" id="fbTypeSelect" onchange="updateFeedbackFilter('type', this.value)" style="font-size:13px">
-            <option value="all" ${currentFeedbackFilter.type==='all'?'selected':''}>All Feedback Types</option>
-            <option value="manager" ${currentFeedbackFilter.type==='manager'?'selected':''}>Manager Feedback</option>
-            <option value="peer" ${currentFeedbackFilter.type==='peer'?'selected':''}>Peer Review</option>
-            <option value="hr" ${currentFeedbackFilter.type==='hr'?'selected':''}>HR &amp; Culture</option>
-            <option value="self" ${currentFeedbackFilter.type==='self'?'selected':''}>Self Assessment</option>
-            <option value="360" ${currentFeedbackFilter.type==='360'?'selected':''}>Cross Functional (360)</option>
-            <option value="exit" ${currentFeedbackFilter.type==='exit'?'selected':''}>Exit Interview</option>
+            ${allowedTypeOptions.map(([val, lbl]) => `<option value="${val}" ${currentFeedbackFilter.type===val?'selected':''}>${lbl}</option>`).join('')}
           </select>
         </div>
         <div style="width:130px">
@@ -114,6 +403,67 @@ async function pageAllFeedback() {
   </div>`;
 }
 
+async function toggleGlobalFeedbackForms(enable) {
+  const yearVal = parseInt(document.getElementById('fbCtrlYear')?.value || new Date().getFullYear(), 10);
+  const msg = enable
+    ? `Enable Submit Feedback forms for ALL users for ${yearVal}?\n\nEach person will be able to submit each feedback type once for ${yearVal}, after which it locks automatically.`
+    : `Disable / Lock Submit Feedback forms for ALL users for ${yearVal}?\n\nOnly specifically unlocked users will be able to submit.`;
+  if (!confirm(msg)) return;
+
+  try {
+    const res = await API.setGlobalFeedbackControl(enable, yearVal);
+    toast(res.message || (enable ? 'Feedback forms enabled for all!' : 'Feedback forms disabled for all!'), 'success');
+    pageAllFeedback();
+  } catch (err) {
+    toast('Error updating global feedback control: ' + err.message, 'err');
+  }
+}
+
+async function unlockSelectedFeedbackUser() {
+  const userId = document.getElementById('fbUnlockUserSel')?.value;
+  const fType = document.getElementById('fbUnlockTypeSel')?.value || 'all';
+  const yearVal = parseInt(document.getElementById('fbCtrlYear')?.value || new Date().getFullYear(), 10);
+  if (!userId) return toast('Please select a person to unlock', 'warn');
+
+  const u = allUsers.find(x => x.id === userId);
+  const name = u?.full_name || userId;
+  const formLabel = fType === 'all' ? 'All Feedback Forms' : typeLabel(fType);
+
+  try {
+    await API.setUserFeedbackOverride({ user_id: userId, feedback_type: fType, is_unlocked: true, year: yearVal });
+    toast(`🔓 Unlocked ${formLabel} for ${name} (${yearVal}). It will re-lock automatically after they submit.`, 'success');
+    pageAllFeedback();
+  } catch (err) {
+    toast('Error unlocking user: ' + err.message, 'err');
+  }
+}
+
+async function quickUnlockFeedbackUser(userId, fType, fullName) {
+  const yearVal = feedbackControlsCache?.active_year || new Date().getFullYear();
+  if (!confirm(`Unlock ${typeLabel(fType)} for ${fullName} (${yearVal}) so they can correct and resubmit?\n\nIt will automatically lock again after they resubmit.`)) return;
+
+  try {
+    await API.setUserFeedbackOverride({ user_id: userId, feedback_type: fType, is_unlocked: true, year: yearVal });
+    toast(`🔓 Unlocked ${typeLabel(fType)} for ${fullName} (${yearVal})!`, 'success');
+    pageAllFeedback();
+  } catch (err) {
+    toast('Error unlocking user: ' + err.message, 'err');
+  }
+}
+
+async function revokeFeedbackUserUnlock(userId, fType, fullName) {
+  const yearVal = feedbackControlsCache?.active_year || new Date().getFullYear();
+  if (!confirm(`Lock / revoke individual access for ${fullName}?`)) return;
+
+  try {
+    await API.setUserFeedbackOverride({ user_id: userId, feedback_type: fType, is_unlocked: false, year: yearVal });
+    toast(`🔒 Locked feedback access for ${fullName}.`, 'info');
+    pageAllFeedback();
+  } catch (err) {
+    toast('Error revoking unlock: ' + err.message, 'err');
+  }
+}
+
 function updateFeedbackFilter(key, val) {
   currentFeedbackFilter[key] = val;
   const tbody = document.getElementById('feedbackTableBody');
@@ -138,7 +488,7 @@ function renderFeedbackRows(data) {
     const q = currentFeedbackFilter.search.toLowerCase();
     filtered = filtered.filter(r => {
       const rec = (userMap[r.receiver_id] || r.subject_name || '').toLowerCase();
-      const giv = (r.is_anonymous ? 'anonymous' : (userMap[r.giver_id] || '')).toLowerCase();
+      const giv = (userMap[r.giver_id] || '').toLowerCase();
       const txt = (r.content || '').toLowerCase();
       return rec.includes(q) || giv.includes(q) || txt.includes(q);
     });
@@ -171,7 +521,7 @@ function renderFeedbackRows(data) {
   return filtered.map(r => {
     const receiverObj = allUsers.find(u => u.id === r.receiver_id) || {};
     const receiverName = userMap[r.receiver_id] || r.subject_name || receiverObj.full_name || 'Team Member';
-    const giverName = r.is_anonymous ? '🔒 Anonymous' : (userMap[r.giver_id] || r.giver_id || 'User');
+    const giverName = userMap[r.giver_id] || r.giver_id || 'User';
     const typeKey = r.feedback_type || r.type || 'peer';
 
     let routingBadge = '';
@@ -191,8 +541,9 @@ function renderFeedbackRows(data) {
       <td style="font-weight:600;color:var(--a3)">${r.rating ? r.rating : (r.score ? Number(r.score).toFixed(1) : '—')} ★</td>
       <td style="font-size:12px;color:var(--t3)">${fmtDate(r.created_at)}</td>
       <td style="text-align:right">
-        <div style="display:flex;gap:6px;justify-content:flex-end">
+        <div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">
           <button class="btn btn-ghost btn-sm" onclick="openDetail('${r.id}')">View Detail</button>
+          ${canSeeAll() && r.giver_id ? `<button class="btn btn-ghost btn-sm" style="color:var(--a2);border:1px solid rgba(217,119,6,0.3)" data-name="${escapeHtml(giverName)}" onclick="quickUnlockFeedbackUser('${r.giver_id}','${typeKey}',this.dataset.name)" title="Unlock this form so this person can refill/correct it">🔓 Unlock</button>` : ''}
           ${isSuper() ? `<button class="btn btn-ghost btn-sm" style="color:var(--err)" onclick="deleteRecord('${r.id}')" title="Delete entry so employee can resubmit">🗑️ Delete</button>` : ''}
         </div>
       </td>
@@ -200,45 +551,159 @@ function renderFeedbackRows(data) {
   }).join('');
 }
 
+let mySubFilterTab = 'all'; // 'all' | 'quarterly' | 'annual'
+
+function switchMySubTab(tab) {
+  mySubFilterTab = tab;
+  pageMyFeedback();
+}
+
+function openQuarterFromMySubmissions(quarterLabel, yearVal) {
+  if (typeof openQuarterInForm === 'function') {
+    currentPage = 'quarterly';
+    document.querySelectorAll('.sb-item').forEach(el => el.classList.remove('active'));
+    document.getElementById('nav-quarterly')?.classList.add('active');
+    openQuarterInForm(quarterLabel, yearVal);
+  } else {
+    navigate('quarterly');
+  }
+}
+
 async function pageMyFeedback() {
-  const data = await fetchFeedback();
-  const mySubmissions = data.filter(r => r.giver_id === currentProfile?.id || (isDemo && r.submitted_by === currentProfile?.id));
+  if (isSuper()) return accessDenied();
+  await loadMeta();
+
+  const [fbData, qrData] = await Promise.all([
+    fetchFeedback(true),
+    (!isDemo && typeof API !== 'undefined' && API.getQuarterlyReviews)
+      ? API.getQuarterlyReviews({ employee_id: currentProfile.id }).catch(() => [])
+      : Promise.resolve([])
+  ]);
+
+  const myAnnual = (fbData || []).filter(r => r.giver_id === currentProfile?.id || (isDemo && r.submitted_by === currentProfile?.id));
+  const myQuarterly = Array.isArray(qrData) ? qrData : [];
+  const totalCount = myAnnual.length + myQuarterly.length;
 
   const userMap = {};
   allUsers.forEach(u => userMap[u.id] = u.full_name);
 
+  const showQuarterly = mySubFilterTab === 'all' || mySubFilterTab === 'quarterly';
+  const showAnnual = mySubFilterTab === 'all' || mySubFilterTab === 'annual';
+
   document.getElementById('pageContent').innerHTML = `
-  <div class="page-header" style="display:flex;justify-content:space-between;align-items:center">
+  <div class="page-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
     <div>
-      <div class="page-title">My Feedback Submissions</div>
-      <div class="page-sub">🔒 Strictly private to you. View all evaluations and ratings you have submitted.</div>
+      <div class="page-title">My Submissions</div>
+      <div class="page-sub">🔒 Strictly private to you — view all your Quarterly Review &amp; Annual Feedback submissions in one place.</div>
     </div>
-    <button class="btn btn-primary" onclick="navigate('submit')">+ Submit New Feedback</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-ghost btn-sm" onclick="navigate('quarterly')">🗓️ + Quarterly Review</button>
+      <button class="btn btn-primary btn-sm" style="width:auto" onclick="navigate('submit')">📝 + Annual Feedback</button>
+    </div>
   </div>
   <div class="content fade-up">
-    <div class="card">
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Type</th><th>Review Subject</th><th>Your Rating</th><th>Anonymous?</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
-          <tbody>
-            ${mySubmissions.length ? mySubmissions.map(r => {
-              const receiverName = userMap[r.receiver_id] || r.subject_name || 'Team Member';
-              const typeKey = r.feedback_type || r.type || 'peer';
-              return `<tr>
-                <td><span class="badge badge-${typeKey}">${typeLabel(typeKey)}</span></td>
-                <td style="color:var(--text);font-weight:600">${escapeHtml(receiverName)}</td>
-                <td style="font-weight:600;color:var(--a3)">${r.rating ? r.rating : (r.score ? Number(r.score).toFixed(1) : '—')} ★</td>
-                <td>${r.is_anonymous ? '<span style="color:var(--a2);font-weight:600">🔒 Yes (Anonymous)</span>' : '<span style="color:var(--t3)">No</span>'}</td>
-                <td style="font-size:12px;color:var(--t3)">${fmtDate(r.created_at)}</td>
-                <td style="text-align:right">
-                  <button class="btn btn-ghost btn-sm" onclick="openDetail('${r.id}')">View Details</button>
-                </td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="6"><div class="empty"><div class="empty-icon">📝</div><div class="empty-sub">You have not submitted any feedback yet</div><button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="navigate('submit')">+ Submit Feedback</button></div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
+    <!-- FILTER TABS -->
+    <div class="qr-tab-nav mb20">
+      <button class="qr-tab-btn ${mySubFilterTab==='all'?'active':''}" onclick="switchMySubTab('all')">
+        📋 All Submissions (${totalCount})
+      </button>
+      <button class="qr-tab-btn ${mySubFilterTab==='quarterly'?'active':''}" onclick="switchMySubTab('quarterly')">
+        🗓️ Quarterly Reviews (${myQuarterly.length})
+      </button>
+      <button class="qr-tab-btn ${mySubFilterTab==='annual'?'active':''}" onclick="switchMySubTab('annual')">
+        📝 Annual Feedback (${myAnnual.length})
+      </button>
     </div>
+
+    ${showQuarterly ? `
+      <div class="card mb24">
+        <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="card-title">🗓️ Quarterly Review Submissions (${myQuarterly.length})</div>
+            <div class="card-sub">Self Review Sheet, KPI Self-Assessment &amp; Skill Matrix submissions by quarter</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="navigate('quarterly')">Open Quarterly Portal →</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Quarter</th>
+                <th>Year</th>
+                <th>Status</th>
+                <th>Lock State</th>
+                <th>Overall Score</th>
+                <th>Submitted On</th>
+                <th style="text-align:right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${myQuarterly.length ? myQuarterly.map(r => {
+                const locked = r.is_locked !== undefined ? Boolean(r.is_locked) : (r.status !== 'draft' && r.status !== 'unlocked');
+                const statusLabel = r.status === 'reviewed'
+                  ? '✓ Reviewed by Manager'
+                  : r.status === 'unlocked'
+                    ? '🔓 Unlocked for Resubmission'
+                    : r.status === 'draft'
+                      ? '📝 Draft'
+                      : 'Submitted';
+                const lockBadge = r.status === 'draft'
+                  ? '<span class="badge" style="background:rgba(100,116,139,.12);color:var(--t2)">📝 Draft</span>'
+                  : locked
+                    ? '<span class="badge" style="background:rgba(220,38,38,.12);color:var(--a4)">🔒 Locked</span>'
+                    : '<span class="badge" style="background:rgba(5,150,105,.12);color:var(--a3)">🔓 Unlocked</span>';
+                return `<tr>
+                  <td style="font-weight:700;color:var(--text)">${escapeHtml(r.quarter)}</td>
+                  <td>${r.year}</td>
+                  <td><span class="badge ${r.status==='reviewed'?'badge-peer':'badge-manager'}">${statusLabel}</span></td>
+                  <td>${lockBadge}</td>
+                  <td style="font-weight:700;color:var(--a2)">⭐ ${r.overall_score || '0.0'} / 5.0</td>
+                  <td style="font-size:12px;color:var(--t3)">${fmtDate(r.updated_at || r.created_at)}</td>
+                  <td style="text-align:right">
+                    <div style="display:flex;gap:6px;justify-content:flex-end">
+                      ${!locked ? `<button class="btn btn-primary btn-sm" style="width:auto" onclick="openQuarterFromMySubmissions('${escapeHtml(r.quarter)}', ${r.year})">✏️ Edit &amp; Submit</button>` : ''}
+                      <button class="btn btn-ghost btn-sm" onclick="openReviewModal('${r.id}')">👁️ View Full Form</button>
+                    </div>
+                  </td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="7"><div class="empty"><div class="empty-icon">🗓️</div><div class="empty-sub">You have not submitted any Quarterly Reviews yet</div><button class="btn btn-primary btn-sm" style="margin-top:10px;width:auto" onclick="navigate('quarterly')">+ Fill Quarterly Review</button></div></td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
+
+    ${showAnnual ? `
+      <div class="card">
+        <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="card-title">📝 Annual Feedback Submissions (${myAnnual.length})</div>
+            <div class="card-sub">Yearly Manager, Peer, HR, Self, 360&deg; &amp; Exit feedback forms you have submitted</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="navigate('submit')">Open Annual Feedback →</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Form Type</th><th>Review Subject</th><th>Your Rating</th><th>Year / Date</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody>
+              ${myAnnual.length ? myAnnual.map(r => {
+                const receiverName = userMap[r.receiver_id] || r.subject_name || 'Team Member';
+                const typeKey = r.feedback_type || r.type || 'peer';
+                return `<tr>
+                  <td><span class="badge badge-${typeKey}">${typeLabel(typeKey)}</span></td>
+                  <td style="color:var(--text);font-weight:600">${escapeHtml(receiverName)}</td>
+                  <td style="font-weight:600;color:var(--a3)">${r.rating ? r.rating : (r.score ? Number(r.score).toFixed(1) : '—')} ★</td>
+                  <td style="font-size:12px;color:var(--t3)">${fmtDate(r.created_at)}</td>
+                  <td style="text-align:right">
+                    <button class="btn btn-ghost btn-sm" onclick="openDetail('${r.id}')">👁️ View Details</button>
+                  </td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="5"><div class="empty"><div class="empty-icon">📝</div><div class="empty-sub">You have not submitted any Annual Feedback yet</div><button class="btn btn-primary btn-sm" style="margin-top:10px;width:auto" onclick="navigate('submit')">+ Fill Annual Feedback</button></div></td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : ''}
   </div>`;
 }
 
@@ -254,7 +719,7 @@ async function openDetail(id) {
 
   const typeKey = r.feedback_type || r.type || 'peer';
   const receiverName = userMap[r.receiver_id] || r.subject_name || 'Team Member';
-  const giverName = r.is_anonymous ? '🔒 Anonymous' : (userMap[r.giver_id] || 'User');
+  const giverName = userMap[r.giver_id] || 'User';
 
   // Extract structured peer_details metrics and questions
   let peerData = r.peer_details;
@@ -487,7 +952,6 @@ function exportReportCSV(scope, idVal) {
     'Submitted By',
     'Submitter Email',
     'Submitter Role',
-    'Anonymous Submission',
     'Overall Rating',
     'Review Cycle',
     'Submission Date',
@@ -504,9 +968,9 @@ function exportReportCSV(scope, idVal) {
     const recTeam = teamMap[recUser.team_id]?.name || '—';
 
     const givUser = userObjMap[r.giver_id] || {};
-    const givName = r.is_anonymous ? 'Anonymous' : (givUser.full_name || r.giver_id || 'User');
-    const givEmail = r.is_anonymous ? 'Anonymous' : (givUser.email || '—');
-    const givRole = r.is_anonymous ? 'Anonymous' : roleLabel(givUser.role || 'employee');
+    const givName = givUser.full_name || r.giver_id || 'User';
+    const givEmail = givUser.email || '—';
+    const givRole = roleLabel(givUser.role || 'employee');
 
     const typeKey = r.feedback_type || r.type || 'peer';
     const ratingVal = r.rating || r.score || 5;
@@ -555,7 +1019,6 @@ function exportReportCSV(scope, idVal) {
       formatCsvCell(givName),
       formatCsvCell(givEmail),
       formatCsvCell(givRole),
-      formatCsvCell(r.is_anonymous ? 'Yes' : 'No'),
       formatCsvCell(`${ratingVal} / 5`),
       formatCsvCell(r.review_cycle || 'Q3 2026'),
       formatCsvCell(fmtDate(r.created_at)),
